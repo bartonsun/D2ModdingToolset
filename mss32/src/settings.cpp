@@ -349,6 +349,7 @@ static void readSettings(const sol::table& table, Settings& settings)
     settings.cacheLeaderDataOnTransform = readSetting(table, "cacheLeaderDataOnTransform", defaultGameSettings().cacheLeaderDataOnTransform);
     settings.fogSpellHideEnemyVision = readSetting(table, "fogSpellHideEnemyVision", defaultGameSettings().fogSpellHideEnemyVision);
     settings.trainerCampLowerCost = readSetting(table, "trainerCampLowerCost", defaultGameSettings().trainerCampLowerCost);
+    settings.showBattleRound = readSetting(table, "showBattleRound", defaultGameSettings().showBattleRound);
 
     auto chances = table.get<sol::optional<sol::table>>("longEffectRemoveChances");
     if (chances.has_value())
@@ -477,6 +478,7 @@ const Settings& baseGameSettings()
         settings.cacheLeaderDataOnTransform = false;
         settings.fogSpellHideEnemyVision = false;
         settings.trainerCampLowerCost = false;
+        settings.showBattleRound = false;
 
         initialized = true;
     }

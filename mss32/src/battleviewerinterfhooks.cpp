@@ -18,6 +18,7 @@
  */
 
 #include "battleviewerinterfhooks.h"
+#include "battleroundhooks.h"
 #include "attack.h"
 #include "batbigface.h"
 #include "batimagesloader.h"
@@ -536,6 +537,7 @@ void __fastcall battleViewerInterfUpdateHooked(game::IBatViewer* thisptr,
     const auto& bigFaceApi = BatBigFaceApi::get();
 
     auto viewer = castBatViewerToBattleViewerInterf(thisptr);
+    observeBattleRound(viewer, battleMsgData);
     viewer->data->unknown6 = false;
     viewer->data->unitId = *unitId;
     battle.copyAssignment(&viewer->data->battleMsgData, battleMsgData);
@@ -563,6 +565,7 @@ void __fastcall battleViewerInterfUpdateHooked(game::IBatViewer* thisptr,
     viewer->data2->unknown4 = false;
 
     auto dialog = CDragAndDropInterfApi::get().getDialog(viewer);
+    observeBattleRound(viewer, battleMsgData);
     bool unknown2 = viewerApi.getUnknown2(&viewer->data->unknownUnitData, &viewer->data->unitId);
     bool autoBattle = unknown2 ? viewer->data2->unknown6 : viewer->data2->unknown7;
     if (viewer->data2->unknown8 != unknown2) {

@@ -235,6 +235,7 @@ call ..\buildDetours.bat ..\Detours
     <ClCompile Include="src\battleutils.cpp" />
     <ClCompile Include="src\battleviewerinterf.cpp" />
     <ClCompile Include="src\battleviewerinterfhooks.cpp" />
+    <ClCompile Include="src\battleroundhooks.cpp" />
     <ClCompile Include="src\batunitanim.cpp" />
     <ClCompile Include="src\batviewer2dengine.cpp" />
     <ClCompile Include="src\bindings\attackview.cpp" />
@@ -834,6 +835,7 @@ call ..\buildDetours.bat ..\Detours
     <ClInclude Include="include\battleutils.h" />
     <ClInclude Include="include\battleviewerinterf.h" />
     <ClInclude Include="include\battleviewerinterfhooks.h" />
+    <ClInclude Include="include\battleroundhooks.h" />
     <ClInclude Include="include\batunitanim.h" />
     <ClInclude Include="include\batviewer.h" />
     <ClInclude Include="include\batviewer2dengine.h" />
