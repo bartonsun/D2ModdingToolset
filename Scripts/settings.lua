@@ -221,4 +221,5 @@ settings = {
 	},
 
 	trainerCampLowerCost = false,
+	showBattleRound = false,
 }

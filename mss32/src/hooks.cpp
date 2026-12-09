@@ -58,6 +58,7 @@
 #include "battlemsgdatahooks.h"
 #include "battleviewerinterf.h"
 #include "battleviewerinterfhooks.h"
+#include "battleroundhooks.h"
 #include "bestowwardshooks.h"
 #include "giveattackhooks.h"
 #include "cureattackhooks.h"
@@ -925,6 +926,12 @@ static Hooks getGameHooks()
     }
 
     addNetworkIncomeHooks(hooks);
+
+    if (gameSettings().showBattleRound != baseGameSettings().showBattleRound) {
+        hooks.emplace_back(HookInfo{CDragAndDropInterfApi::get().constructor,
+                                    battleRoundDragAndDropCtorHooked,
+                                    battleRoundDragAndDropOriginalSlot()});
+    }
 
     return hooks;
 }
@@ -3340,6 +3347,10 @@ void __fastcall showAttackEffectHooked(game::IBatViewer* thisptr,
     const game::LAttackClass* attackClass)
 {
     using namespace game;
+
+    if (battleMsgData) {
+        observeBattleRound(castBatViewerToBattleViewerInterf(thisptr), battleMsgData);
+    }
 
     if (!g_pendingBattleEffects.empty() && attackInfo && *attackInfo) {
         auto* info = const_cast<BattleAttackInfo*>(*attackInfo);
