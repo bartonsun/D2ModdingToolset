@@ -211,6 +211,7 @@ struct Settings
     bool cacheLeaderDataOnTransform{false};
     bool fogSpellHideEnemyVision{false};
     bool trainerCampLowerCost{false};
+    bool immediateLeaderUpgrade{false};
 };
 
 const Settings& baseGameSettings();
