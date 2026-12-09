@@ -28,13 +28,45 @@
 #include "battlemsgdataviewmutable.h"
 #include "gameutils.h"
 #include "groupview.h"
-#include "scripts.h"
+#include "leaderskillimmediatehooks.h"
+#include "midstack.h"
 #include "resultsender.h"
+#include "scripts.h"
+#include "settings.h"
+#include "ussoldier.h"
+#include "usunitimpl.h"
+#include <optional>
 #include <spdlog/spdlog.h>
 
 static std::atomic<game::CBatLogic*> g_batLogic{nullptr};
 
 namespace hooks {
+
+namespace {
+
+std::optional<int> getLeaderLevel(const game::IMidgardObjectMap* objectMap,
+                                  const game::CMidgardID& groupId)
+{
+    using namespace game;
+    if (!objectMap || groupId == emptyId || groupId == invalidId)
+        return std::nullopt;
+    const auto* stack = hooks::getStack(objectMap, &groupId);
+    if (!stack || !stack->leaderAlive || stack->leaderId == emptyId
+        || stack->leaderId == invalidId)
+        return std::nullopt;
+    const auto& fn = gameFunctions();
+    if (!fn.findUnitById || !fn.castUnitImplToSoldier)
+        return std::nullopt;
+    const auto* leader = fn.findUnitById(objectMap, &stack->leaderId);
+    if (!leader || !leader->unitImpl)
+        return std::nullopt;
+    const auto* soldier = fn.castUnitImplToSoldier(leader->unitImpl);
+    if (!soldier || !soldier->vftable || !soldier->vftable->getLevel)
+        return std::nullopt;
+    return soldier->vftable->getLevel(soldier);
+}
+
+} // namespace
 
 void __fastcall battleTurnHooked(game::CBatLogic* thisptr,
                                  int /*%edx*/,
@@ -115,6 +147,9 @@ void __fastcall updateGroupsIfBattleIsOverHooked(game::CBatLogic* thisptr,
 
     CMidgardID winnerGroupId;
     batLogicApi.getBattleWinnerGroupId(thisptr, &winnerGroupId);
+    const auto leaderLevelBefore = gameSettings().immediateLeaderUpgrade
+                                       ? getLeaderLevel(objMap, winnerGroupId)
+                                       : std::nullopt;
 
     static const std::filesystem::path scriptPath = scriptsFolder() / "hooks/hooks.lua";
     std::optional<sol::environment> env;
@@ -133,6 +168,12 @@ void __fastcall updateGroupsIfBattleIsOverHooked(game::CBatLogic* thisptr,
     }
 
     batLogicApi.applyCBatAttackGroupUpgrade(objMap, &winnerGroupId, msgData, resultSender);
+    if (leaderLevelBefore) {
+        const auto leaderLevelAfter = getLeaderLevel(objMap, winnerGroupId);
+        if (leaderLevelAfter && *leaderLevelAfter > *leaderLevelBefore) {
+            requestImmediateLeaderUpgrade(winnerGroupId);
+        }
+    }
     batLogicApi.applyCBatAttackGroupBattleCount(objMap, &winnerGroupId, msgData, resultSender);
     batLogicApi.restoreLeaderPositionsAfterDuel(objMap, msgData);
 

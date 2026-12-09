@@ -380,6 +380,7 @@ call ..\buildDetours.bat ..\Detours
     <ClCompile Include="src\landmarkutils.cpp" />
     <ClCompile Include="src\leadersforhire.cpp" />
     <ClCompile Include="src\leadersforhirehooks.cpp" />
+    <ClCompile Include="src\leaderskillimmediatehooks.cpp" />
     <ClCompile Include="src\logutils.cpp" />
     <ClCompile Include="src\managestkinterf.cpp" />
     <ClCompile Include="src\managestkinterfhooks.cpp" />
@@ -920,6 +921,7 @@ call ..\buildDetours.bat ..\Detours
     <ClInclude Include="include\landmarkutils.h" />
     <ClInclude Include="include\leadersforhire.h" />
     <ClInclude Include="include\leadersforhirehooks.h" />
+    <ClInclude Include="include\leaderskillimmediatehooks.h" />
     <ClInclude Include="include\logfile.h" />
     <ClInclude Include="include\menucustomloadskirmishmulti.h" />
     <ClInclude Include="include\menucustomnewskirmishmulti.h" />

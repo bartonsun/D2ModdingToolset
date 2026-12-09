@@ -24,6 +24,8 @@
 #include "gameimages.h"
 #include "gameutils.h"
 #include "isolayers.h"
+#include "leaderskillimmediatehooks.h"
+#include "settings.h"
 #include "mainview2.h"
 #include "mainview2hooks.h"
 #include "mapgraphics.h"
@@ -242,6 +244,7 @@ void __fastcall mainView2CommandQueueCallbackHooked(game::CMainView2* thisptr, i
 
     auto commandQueue = phaseApi.getCommandQueue(&thisptr->phaseGame->phase);
     auto message = commandQueueApi.front(commandQueue);
+    bool afterBattleEnd = false;
     if (message) {
         auto messageId = message->vftable->getId(message);
         if (messageId == CommandMsgId::MoveStackEnd) {
@@ -250,9 +253,14 @@ void __fastcall mainView2CommandQueueCallbackHooked(game::CMainView2* thisptr, i
             commandQueueApi.processCommands(commandQueue);
             return;
         }
+        afterBattleEnd = gameSettings().immediateLeaderUpgrade
+                         && messageId == CommandMsgId::BattleEnd;
     }
 
-    return getOriginalFunctions().mainView2CommandQueueCallback(thisptr);
+    getOriginalFunctions().mainView2CommandQueueCallback(thisptr);
+    if (afterBattleEnd) {
+        processPendingImmediateLeaderUpgrade(thisptr);
+    }
 }
 
 } // namespace hooks
