@@ -26,6 +26,9 @@ struct CEncLayoutSpell;
 struct IMidgardObjectMap;
 struct CMidgardID;
 struct CEncParamBase;
+struct CMqRect;
+struct CDialogInterf;
+struct TStrategicSpell;
 
 template <typename T>
 struct CInterfaceT;
@@ -36,6 +39,17 @@ namespace CEncLayoutSpellApi {
 
 struct Api
 {
+    /** Retail spell-book layout constructor (the game uses a separate ABI). */
+    using RetailConstructor = CEncLayoutSpell*(__thiscall*)(CEncLayoutSpell* thisptr,
+                                                            CInterface* parent,
+                                                            const CMqRect* area);
+    RetailConstructor retailConstructor;
+
+    /** Retail spell-book renderer; the stack argument is the selected entry index. */
+    using RetailRender = void(__thiscall*)(void* thisptr,
+                                           int spellIndex);
+    RetailRender retailRender;
+
     using Constructor = CEncLayoutSpell*(__thiscall*)(CEncLayoutSpell* thisptr,
                                                       IMidgardObjectMap* objectMap,
                                                       CInterface* interf,

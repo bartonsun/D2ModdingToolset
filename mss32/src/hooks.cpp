@@ -18,6 +18,13 @@
  */
 
 #include "hooks.h"
+#include "defaultresourcecosts.h"
+#include "enclayout.h"
+#include "encyclopediapopup.h"
+#include "pricedisplayhooks.h"
+#include "recruitmentpricehooks.h"
+#include "spellpricehooks.h"
+#include "spellutils.h"
 #include "stealitemhooks.h"
 #include "stealmerchantiteminterf.h"
 #include "aigiveitemsaction.h"
@@ -298,7 +305,6 @@
 #include "idvector.h"
 #include <batattackusetalisman.h>
 #include <batattackuseorb.h>
-
 
 struct PendingBattleEffect
 {
@@ -871,7 +877,6 @@ static Hooks getGameHooks()
         hookSendObjectsChanges = true;
     }
 
-
     //
     // build spell list
     //
@@ -899,9 +904,6 @@ static Hooks getGameHooks()
 
                                 hooks::getStealSpellInterfCtorOrig()});
 
-
-
-
     //
     // Steal merchant items
     //
@@ -925,6 +927,90 @@ static Hooks getGameHooks()
     }
 
     addNetworkIncomeHooks(hooks);
+
+    if (gameSettings().showAdditionalResourcePrices
+        != baseGameSettings().showAdditionalResourcePrices) {
+        hooks.emplace_back(HookInfo{CImage2TextApi::get().setText,
+                                    cityUpgradeImageTextSetHooked,
+                                    (void**)&orig.image2TextSetText});
+        hooks.emplace_back(HookInfo{CDragAndDropInterfApi::get().constructor,
+                                    priceDragAndDropCtorHooked,
+                                    priceDragAndDropOriginalSlot()});
+        hooks.emplace_back(HookInfo{CMainView2Api::get().showDialog,
+                                    mainView2ShowDialogPriceHooked,
+                                    priceMainViewShowDialogOriginalSlot()});
+        hooks.emplace_back(HookInfo{CMidgardMsgBoxApi::get().constructor,
+                                    midgardMsgBoxCtorPriceHooked,
+                                    priceMidgardMsgBoxOriginalSlot()});
+        if (CEncyclopediaPopupApi::get().constructor) {
+            hooks.emplace_back(HookInfo{CEncyclopediaPopupApi::get().constructor,
+                                        encyclopediaPopupCtorHooked,
+                                        (void**)&orig.encyclopediaPopupCtor});
+        }
+        const auto& retailSpellApi = CEncLayoutSpellApi::get();
+        if (retailSpellApi.retailConstructor) {
+            hooks.emplace_back(HookInfo{retailSpellApi.retailConstructor,
+                                        encLayoutSpellRetailCtorHooked,
+                                        (void**)&orig.encLayoutSpellRetailCtor});
+        }
+        if (retailSpellApi.retailRender) {
+            hooks.emplace_back(HookInfo{retailSpellApi.retailRender,
+                                        encLayoutSpellRetailRenderHooked,
+                                        (void**)&orig.encLayoutSpellRetailRender});
+        }
+        if (!gameSettings().trainerCampLowerCost) {
+            if (TrainCampTextApi::get().setPartyTrainingText) {
+                hooks.emplace_back(HookInfo{TrainCampTextApi::get().setPartyTrainingText,
+                                            trainUiTextHooked,
+                                            (void**)&orig.setPartyTrainingText});
+            }
+            if (CTextBoxInterfApi::get().setString) {
+                hooks.emplace_back(HookInfo{(void*)CTextBoxInterfApi::get().setString,
+                                            textBoxSetStringHooked,
+                                            (void**)&orig.textBoxSetString});
+            }
+            if (BankApi::get().subtract) {
+                hooks.emplace_back(HookInfo{(void*)BankApi::get().subtract,
+                                            bankSubtractHooked,
+                                            (void**)&orig.bankSubtract});
+            }
+            if (BankApi::get().add) {
+                hooks.emplace_back(HookInfo{(void*)BankApi::get().add,
+                                            bankAddHooked,
+                                            (void**)&orig.bankAdd});
+            }
+            if (BankApi::get().set) {
+                hooks.emplace_back(HookInfo{(void*)BankApi::get().set,
+                                            bankSetHooked,
+                                            (void**)&orig.bankSet});
+            }
+        } else {
+            if (BankApi::get().add) {
+                hooks.emplace_back(HookInfo{(void*)BankApi::get().add,
+                                            bankAddHooked,
+                                            (void**)&orig.bankAdd});
+            }
+            if (BankApi::get().set) {
+                hooks.emplace_back(HookInfo{(void*)BankApi::get().set,
+                                            bankSetHooked,
+                                            (void**)&orig.bankSet});
+            }
+        }
+        if (TrainingCostApi::get().trainingStatus && TrainingCostApi::get().countTrainablePoints) {
+            hooks.emplace_back(HookInfo{(void*)TrainingCostApi::get().trainingStatus,
+                                        trainingStatusHooked, (void**)&orig.trainingStatus});
+            hooks.emplace_back(HookInfo{(void*)TrainingCostApi::get().countTrainablePoints,
+                                        countTrainablePointsHooked,
+                                        (void**)&orig.countTrainablePoints});
+        }
+        if (gameVersion() == GameVersion::Akella || gameVersion() == GameVersion::Russobit) {
+            hooks.emplace_back(HookInfo{reinterpret_cast<void*>(0x005dd9edu),
+                                        cityUpgradeCostCalculatorHooked,
+                                        cityUpgradeCostCalculatorOriginalSlot()});
+        }
+        addRecruitmentPriceHooks(hooks);
+        addMageSpellListHooks(hooks);
+    }
 
     return hooks;
 }
@@ -974,7 +1060,6 @@ static Hooks getScenarioEditorHooks()
 
     return hooks;
 }
-
 
 Hooks getHooks()
 {
@@ -1640,7 +1725,6 @@ void __fastcall shatterOnHitHooked(game::CBatAttackShatter* thisptr,
     addToBattleAttackInfo(*attackInfo, unit, 0, 0, false);
 }
 
-
 bool __fastcall shatterCanMissHooked(game::CBatAttackShatter* thisptr,
                                      int /*%edx*/,
                                      game::BattleMsgData* battleMsgData,
@@ -1710,10 +1794,65 @@ game::CEncLayoutSpell* __fastcall encLayoutSpellCtorHooked(game::CEncLayoutSpell
                               });
     }
 
-    // Show spell price and casting cost
-    encParam->data->statuses = 4;
-    return getOriginalFunctions().encLayoutSpellCtor(thisptr, objectMap, interf, a2, spellId,
-                                                     encParam, playerId);
+    if (!gameSettings().showAdditionalResourcePrices) {
+        if (encParam && encParam->data) {
+            encParam->data->statuses = 4;
+        }
+        return getOriginalFunctions().encLayoutSpellCtor(thisptr, objectMap, interf, a2, spellId,
+                                                         encParam, playerId);
+    }
+
+    if (encParam && encParam->data) {
+        encParam->data->statuses = (encParam->data->statuses & ~1) | 4;
+    }
+
+    auto* spell = spellId ? game::SpellUtilsApi::get().findSpellById(spellId) : nullptr;
+    const auto spellKey = spellId ? idToString(spellId, true) : std::string{};
+    const auto* player = objectMap && playerId ? getPlayer(objectMap, playerId) : nullptr;
+    const auto* lordId = player ? &player->lordId : nullptr;
+    const auto lordIdText = lordId ? idToString(lordId, true) : std::string{};
+
+    game::Bank researchCost{};
+    game::Bank dbfPurchase{};
+    game::Bank dbfCasting{};
+    const bool haveResearch = !spellKey.empty()
+        && lookupSpellResearchResourceCost(spellKey, lordIdText, researchCost);
+    const bool havePurchase = !spellKey.empty()
+        && lookupSpellResourceCost(spellKey, true, dbfPurchase);
+    const bool haveCasting = !spellKey.empty()
+        && lookupSpellResourceCost(spellKey, false, dbfCasting);
+
+    game::Bank savedBuyCost{};
+    if (spell && spell->data) {
+        savedBuyCost = havePurchase ? dbfPurchase : spell->data->buyCost;
+        if (haveResearch) {
+            spell->data->buyCost = researchCost;
+        } else if (havePurchase) {
+            spell->data->buyCost = dbfPurchase;
+        }
+        if (haveCasting) {
+            spell->data->castingCost = dbfCasting;
+        }
+    }
+
+    auto* result = getOriginalFunctions().encLayoutSpellCtor(thisptr, objectMap, interf, a2,
+                                                             spellId, encParam, playerId);
+
+    if (spell && spell->data) {
+        spell->data->buyCost = savedBuyCost;
+    }
+
+    if (spellId && result && spell && spell->data) {
+        auto* dialog = reinterpret_cast<game::IEncLayout*>(result)->dialog;
+        if (!haveResearch)
+            researchCost = savedBuyCost;
+        setSpellBankPrice(dialog, researchCost,
+                          {"TXT_BUY_COST", "TXT_RESEARCH_COST", "TXT_COST",
+                           "TXT_PRICE", "TXT_INFO", "TXT_SPELL_INFO"});
+        const game::Bank castingCost = haveCasting ? dbfCasting : spell->data->castingCost;
+        setSpellCastingGold(dialog, castingCost);
+    }
+    return result;
 }
 
 int __stdcall countStacksOnMapHooked(game::IMidgardObjectMap*)

@@ -24,6 +24,7 @@
 #include "addstealspellhooks.h"
 
 #include "button.h"
+#include "defaultresourcecosts.h"
 #include "dynamiccast.h"
 #include "game.h"
 #include "gameutils.h"
@@ -39,7 +40,9 @@
 #include "midpopupinterf.h"
 #include "midsite.h"
 #include "midsitemage.h"
+#include "pricedisplayhooks.h"
 #include "scripts.h"
+#include "settings.h"
 #include "spellutils.h"
 #include "spellview.h"
 #include "stealspellinterf.h"
@@ -344,6 +347,35 @@ int __fastcall sortedIdListInsertHooked(void* thisptr,
 
     if (!shouldDisplayStealSpell(spellId)) {
         return a1;
+    }
+
+    if (gameSettings().showAdditionalResourcePrices && spellId) {
+        if (auto* spell = game::SpellUtilsApi::get().findSpellById(spellId);
+            spell && spell->data) {
+            game::Bank dbfCost{};
+            bool changed = false;
+            const auto* player = g_stealSpellCtx.objectMap
+                ? getPlayer(g_stealSpellCtx.objectMap, &g_stealSpellCtx.playerId)
+                : nullptr;
+            const auto lordId = player ? idToString(&player->lordId, true) : std::string{};
+            if (lookupSpellResearchResourceCost(idToString(spellId, true), lordId, dbfCost)) {
+                spell->data->buyCost = dbfCost;
+                changed = true;
+            } else if (lookupSpellResourceCost(idToString(spellId, true), true, dbfCost)) {
+                spell->data->buyCost = dbfCost;
+                changed = true;
+            }
+            if (lookupSpellResourceCost(idToString(spellId, true), false, dbfCost)) {
+                spell->data->castingCost = dbfCost;
+                changed = true;
+            }
+            if (changed) {
+                spdlog::debug("[SPELL_PRICE] live list spell={} buy='{}' cast='{}'",
+                              idToString(spellId, true),
+                              formatBankPrice(spell->data->buyCost),
+                              formatBankPrice(spell->data->castingCost));
+            }
+        }
     }
 
     //

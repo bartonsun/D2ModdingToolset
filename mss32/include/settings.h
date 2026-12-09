@@ -211,6 +211,7 @@ struct Settings
     bool cacheLeaderDataOnTransform{false};
     bool fogSpellHideEnemyVision{false};
     bool trainerCampLowerCost{false};
+    bool showAdditionalResourcePrices{false};
 };
 
 const Settings& baseGameSettings();

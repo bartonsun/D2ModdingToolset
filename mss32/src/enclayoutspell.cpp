@@ -27,18 +27,26 @@ namespace game::CEncLayoutSpellApi {
 std::array<Api, 4> functions = {{
     // Akella
     Api{
+        (Api::RetailConstructor)0x4a208d,
+        (Api::RetailRender)0x4a2b1b,
         (Api::Constructor)0
     },
     // Russobit
     Api{
+        (Api::RetailConstructor)0x4a208d,
+        (Api::RetailRender)0x4a2b1b,
         (Api::Constructor)0
     },
     // Gog
     Api{
+        (Api::RetailConstructor)0,
+        (Api::RetailRender)0,
         (Api::Constructor)0
     },
     // Scenario Editor
     {
+        (Api::RetailConstructor)0,
+        (Api::RetailRender)0,
         (Api::Constructor)0x4ceb2d
     }
 }};

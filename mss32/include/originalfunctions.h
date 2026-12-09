@@ -40,11 +40,13 @@
 #include "enclayoutspell.h"
 #include "enclayoutstack.h"
 #include "enclayoutunit.h"
+#include "encyclopediapopup.h"
 #include "enrollunitinterf.h"
 #include "exchangeinterf.h"
 #include "game.h"
 #include "gameimages.h"
 #include "globalvariables.h"
+#include "image2text.h"
 #include "imagelayerlist.h"
 #include "leadersforhire.h"
 #include "mainview2.h"
@@ -109,6 +111,9 @@ struct OriginalFunctions
     game::CSiteMerchantInterfApi::Api::Constructor siteMerchantInterfCtor;
     game::CDDCarryOverItemsApi::Api::Constructor carryOverItemsCtor;
     game::CEncLayoutSpellApi::Api::Constructor encLayoutSpellCtor;
+    game::CEncLayoutSpellApi::Api::RetailConstructor encLayoutSpellRetailCtor;
+    game::CEncLayoutSpellApi::Api::RetailRender encLayoutSpellRetailRender;
+    game::CEncyclopediaPopupApi::Api::Constructor encyclopediaPopupCtor;
     game::os_exceptionApi::Api::ThrowException throwException;
     game::BattleMsgDataApi::Api::FindAttackTarget findAttackTarget;
     game::BattleMsgDataApi::Api::Constructor battleMsgDataCtor;
@@ -274,14 +279,19 @@ struct OriginalFunctions
 
     game::BankApi::Api::Copy bankCopy;
     game::BankApi::Api::CopyCtor bankCopyCtor;
+    game::BankApi::Api::Add bankAdd;
     game::BankApi::Api::Subtract bankSubtract;
+    game::BankApi::Api::SetCurrency bankSet;
     game::TrainingCostApi::Api::TrainUnitAtTrainer trainUnitAtTrainer;
     game::TrainingCostApi::Api::TrainUiAction trainUiAction;
     game::TrainingCostApi::Api::CanAffordTrainCheck canAffordTrainCheck;
     game::TrainingCostApi::Api::ApplyTrainAction applyTrainAction;
     game::TrainingCostApi::Api::AddExperience addExperience;
+    game::TrainingCostApi::Api::TrainingStatus trainingStatus;
+    game::TrainingCostApi::Api::CountTrainablePoints countTrainablePoints;
     game::TrainCampTextApi::Api::SetPartyTrainingText setPartyTrainingText;
     game::CTextBoxInterfApi::Api::SetString textBoxSetString;
+    game::CImage2TextApi::Api::SetText image2TextSetText;
     game::CMidDragDropInterfApi::Api::Destructor midDragDropInterfDtor;
 };
 

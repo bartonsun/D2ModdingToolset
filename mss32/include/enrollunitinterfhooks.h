@@ -21,11 +21,16 @@
 #define ENROLLUNITINTERF_HOOKS_H
 
 #include "idlist.h"
+#include "idvector.h"
 #include "d2vector.h"
 
 namespace game {
 
+struct Bank;
 struct CEnrollUnitInterf;
+struct CTextBoxInterf;
+struct CImage2Text;
+struct CDialogInterf;
 
 } // namespace game
 
@@ -39,6 +44,26 @@ game::CEnrollUnitInterf* __fastcall enrollUnitInterfCtorHooked(game::CEnrollUnit
                                                                int vfDelta,
                                                                game::IdVector* unitsVector,
                                                                bool isHireUnit);
+
+void updateMercenaryPriceFromTextBox(game::CTextBoxInterf* textBox,
+                                     const char* nativeValue);
+
+void rememberMercenaryDialogForResourceHook(game::CDialogInterf* dialog);
+
+/**
+ * Adds the non-gold part of a mercenary price to image-backed detail rows.
+ *
+ * DLG_MERCENARIES renders the selected-unit details through an Image2Text
+ * surface rather than a named TXT_* control.  Returning true means the
+ * original setter has already been called with the augmented value.
+ */
+bool tryUpdateMercenaryImageText(game::CImage2Text* image,
+                                 const char* nativeValue);
+
+bool getCachedMercenaryCostForText(const char* nativeValue, game::Bank& result);
+
+/** Rechecks the visible selected-unit detail card after a strategic page switch. */
+void refreshMercenaryDetailForResourceHook(game::CDialogInterf* dialog);
 
 } // namespace hooks
 

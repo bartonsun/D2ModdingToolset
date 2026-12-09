@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -576,6 +576,11 @@ call ..\buildDetours.bat ..\Detours
     <ClCompile Include="src\radiobuttoninterf.cpp" />
     <ClCompile Include="src\rendererimpl.cpp" />
     <ClCompile Include="src\restrictions.cpp" />
+    <ClCompile Include="src\defaultresourcecosts.cpp" />
+    <ClCompile Include="src\pricedisplayhooks.cpp" />
+    <ClCompile Include="src\recruitmentpricehooks.cpp" />
+    <ClCompile Include="src\spellpricehooks.cpp" />
+    <ClCompile Include="src\textwidth.cpp" />
     <ClCompile Include="src\scenariodata.cpp" />
     <ClCompile Include="src\scenariodataarray.cpp" />
     <ClCompile Include="src\scenarioheader.cpp" />
@@ -1372,6 +1377,16 @@ call ..\buildDetours.bat ..\Detours
     <ClInclude Include="include\rendertypes.h" />
     <ClInclude Include="include\resetstackext.h" />
     <ClInclude Include="include\restrictions.h" />
+    <ClInclude Include="include\cityupgradepricetext.h" />
+    <ClInclude Include="include\defaultresourcecosts.h" />
+    <ClInclude Include="include\merchantoffertext.h" />
+    <ClInclude Include="include\pricedisplayhooks.h" />
+    <ClInclude Include="include\recruitmentpricehooks.h" />
+    <ClInclude Include="include\recruitmentpricetext.h" />
+    <ClInclude Include="include\spellpricehooks.h" />
+    <ClInclude Include="include\spellpricetext.h" />
+    <ClInclude Include="include\textwidth.h" />
+    <ClInclude Include="include\trainingpricetext.h" />
     <ClInclude Include="include\scenariodata.h" />
     <ClInclude Include="include\scenariodataarray.h" />
     <ClInclude Include="include\scenarioheader.h" />
