@@ -16,6 +16,7 @@
 #include "multilayerimg.h"
 #include "originalfunctions.h"
 #include "pictureinterf.h"
+#include "resourcepanelhooks.h"
 #include "smartptr.h"
 #include "textboxinterf.h"
 #include "upgradeportraitlayout.h"
@@ -65,7 +66,18 @@ struct LayoutState
 LayoutState layoutState;
 
 game::RttiInfo<game::CInterfaceVftable> buildStructRttiInfo{};
+game::CInterfaceVftable::Draw buildStructDraw{};
 game::CInterfaceVftable::HandleMouse buildStructHandleMouse{};
+
+void __stdcall buildStructDrawHooked(game::CInterface* base, game::IMqRenderer2* renderer)
+{
+    if (buildStructDraw)
+        buildStructDraw(base, renderer);
+
+    auto* interf = reinterpret_cast<game::CBuildStructInterf*>(base);
+    if (interf && interf->dialog)
+        drawResourcePanelOverlay(interf->dialog, renderer);
+}
 
 int callBuildStructHandleMouse(game::CBuildStructInterf* interf,
                                const game::TUsUnitImpl* unit,
@@ -126,7 +138,9 @@ void installBuildStructMouseHandler(game::CBuildStructInterf* interf)
 
     if (!buildStructHandleMouse) {
         buildStructHandleMouse = base->vftable->handleMouse;
+        buildStructDraw = base->vftable->draw;
         replaceRttiInfo(buildStructRttiInfo, base->vftable, true);
+        buildStructRttiInfo.vftable.draw = buildStructDrawHooked;
         buildStructRttiInfo.vftable.handleMouse =
             reinterpret_cast<game::CInterfaceVftable::HandleMouse>(
                 buildStructHandleMouseHooked);
@@ -718,6 +732,7 @@ void __stdcall buildStructInterfUpdateBuildingPopupHooked(const game::IMidgardOb
     }
     getOriginalFunctions().buildStructInterfUpdateBuildingPopup(objectMap, playerId, building,
                                                                 dialog);
+    attachResourcePanelToDialog(dialog);
     if (!building || !dialog || !dialog->data) {
         return;
     }
@@ -750,6 +765,8 @@ void __fastcall buildStructInterfUpdateBuildingInfoHooked(game::CBuildStructInte
     if (game::CMidgardIDApi::get().getType(&buildingId) != game::IdType::Building) {
         return;
     }
+
+    attachResourcePanelToDialog(thisptr->dialog);
 
     if (!thisptr->data->displayedUnit) {
         return;

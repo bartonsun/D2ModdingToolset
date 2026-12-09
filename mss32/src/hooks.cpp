@@ -196,6 +196,7 @@
 #include "phasegamehooks.h"
 #include "playerbuildings.h"
 #include "playerincomehooks.h"
+#include "resourcepanelhooks.h"
 #include "racecategory.h"
 #include "racetype.h"
 #include "restrictions.h"
@@ -925,6 +926,15 @@ static Hooks getGameHooks()
     }
 
     addNetworkIncomeHooks(hooks);
+
+    if (gameSettings().showResourcePanel != baseGameSettings().showResourcePanel) {
+        hooks.emplace_back(HookInfo{CDragAndDropInterfApi::get().constructor,
+                                    dragAndDropInterfCtorHooked,
+                                    resourcePanelDragAndDropOriginalSlot()});
+        hooks.emplace_back(HookInfo{CMainView2Api::get().showDialog,
+                                    mainView2ShowDialogResourceHooked,
+                                    resourcePanelMainViewShowDialogOriginalSlot()});
+    }
 
     return hooks;
 }

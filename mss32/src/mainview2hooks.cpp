@@ -35,6 +35,7 @@
 #include "midtaskopeninterfparamresmarket.h"
 #include "originalfunctions.h"
 #include "phasegame.h"
+#include "resourcepanelhooks.h"
 #include "scenarioinfo.h"
 #include "sitecategoryhooks.h"
 #include "taskmanager.h"
@@ -105,6 +106,7 @@ void __fastcall mainView2ShowIsoDialogHooked(game::CMainView2* thisptr, int /*%e
 {
     using namespace game;
 
+    rememberResourcePanelPhase(thisptr ? thisptr->phaseGame : nullptr);
     const auto& mainViewApi{CMainView2Api::get()};
 
     mainViewApi.showDialog(thisptr, nullptr);

@@ -576,6 +576,7 @@ call ..\buildDetours.bat ..\Detours
     <ClCompile Include="src\radiobuttoninterf.cpp" />
     <ClCompile Include="src\rendererimpl.cpp" />
     <ClCompile Include="src\restrictions.cpp" />
+    <ClCompile Include="src\resourcepanelhooks.cpp" />
     <ClCompile Include="src\scenariodata.cpp" />
     <ClCompile Include="src\scenariodataarray.cpp" />
     <ClCompile Include="src\scenarioheader.cpp" />
@@ -1372,6 +1373,7 @@ call ..\buildDetours.bat ..\Detours
     <ClInclude Include="include\rendertypes.h" />
     <ClInclude Include="include\resetstackext.h" />
     <ClInclude Include="include\restrictions.h" />
+    <ClInclude Include="include\resourcepanelhooks.h" />
     <ClInclude Include="include\scenariodata.h" />
     <ClInclude Include="include\scenariodataarray.h" />
     <ClInclude Include="include\scenarioheader.h" />
