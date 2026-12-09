@@ -45,7 +45,6 @@ static std::string readSetting(const sol::table& table, const char* name, const 
     return table.get_or(name, def);
 }
 
-
 static void readAiAttackPowerSettings(const sol::table& table, Settings::AiAttackPowerBonus& value)
 {
     const auto& def = defaultGameSettings().aiAttackPowerBonus;
@@ -97,7 +96,6 @@ static void readModifierSettings(const sol::table& table, Settings::Modifiers& v
     value.validateUnitsOnGroupChanged = readSetting(category.value(), "validateUnitsOnGroupChanged",
                                                     def.validateUnitsOnGroupChanged);
 }
-
 
 static void readWaterMoveCostSettings(const sol::table& table, Settings::MovementCost::Water& water)
 {
@@ -239,7 +237,6 @@ static void readAdditionalLordIncomeSettings(const sol::table& table,
     }
 }
 
-
 static void readAdditionalCityIncomeSettings(const sol::table& table,
                                              Settings::AdditionalCityIncome& value)
 {
@@ -349,6 +346,7 @@ static void readSettings(const sol::table& table, Settings& settings)
     settings.cacheLeaderDataOnTransform = readSetting(table, "cacheLeaderDataOnTransform", defaultGameSettings().cacheLeaderDataOnTransform);
     settings.fogSpellHideEnemyVision = readSetting(table, "fogSpellHideEnemyVision", defaultGameSettings().fogSpellHideEnemyVision);
     settings.trainerCampLowerCost = readSetting(table, "trainerCampLowerCost", defaultGameSettings().trainerCampLowerCost);
+    settings.showAdditionalResourcePrices = readSetting(table, "showAdditionalResourcePrices", defaultGameSettings().showAdditionalResourcePrices);
 
     auto chances = table.get<sol::optional<sol::table>>("longEffectRemoveChances");
     if (chances.has_value())
@@ -477,6 +475,7 @@ const Settings& baseGameSettings()
         settings.cacheLeaderDataOnTransform = false;
         settings.fogSpellHideEnemyVision = false;
         settings.trainerCampLowerCost = false;
+        settings.showAdditionalResourcePrices = false;
 
         initialized = true;
     }
@@ -540,6 +539,5 @@ const Settings& gameSettings()
 {
     return getGameSettings();
 }
-
 
 } // namespace hooks

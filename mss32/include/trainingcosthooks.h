@@ -11,6 +11,7 @@ struct IMidgardObjectMap;
 struct CSiteTrainingCampInterf;
 struct CDDStackGroup;
 struct CTextBoxInterf;
+struct CDialogInterf;
 
 } // namespace game
 
@@ -40,8 +41,14 @@ game::Bank* __fastcall bankCopyHooked(game::Bank* thisptr, int , const game::Ban
 game::Bank* __fastcall bankCopyCtorHooked(game::Bank* thisptr, int ,
                                           const game::Bank* other);
 
+game::Bank* __fastcall bankAddHooked(game::Bank* thisptr, int ,
+                                     const game::Bank* other);
+
 game::Bank* __fastcall bankSubtractHooked(game::Bank* thisptr, int ,
                                          const game::Bank* other);
+
+std::int16_t __fastcall bankSetHooked(game::Bank* thisptr, int ,
+                                      game::CurrencyType type, std::int16_t value);
 
 bool __stdcall addExperienceHooked(game::CMidgardID* unitId,
                                    int experience,
@@ -60,9 +67,23 @@ void __fastcall trainUiActionHooked(game::CDDStackGroup* thisptr,
 
 void __fastcall trainUiTextHooked(game::CSiteTrainingCampInterf* thisptr, int );
 
+int __stdcall trainingStatusHooked(const game::IMidgardObjectMap* objectMap,
+                                   const game::CMidgardID* playerId,
+                                   const game::CMidgardID* unitId);
+
+int __stdcall countTrainablePointsHooked(const game::IMidgardObjectMap* objectMap,
+                                         const game::CMidgardID* playerId,
+                                         const game::CMidgardID* unitId);
+
 void __fastcall textBoxSetStringHooked(game::CTextBoxInterf* thisptr,
                                        int ,
                                        const char* value);
+
+/** Adds non-gold training resources to the generic confirmation box. */
+void updateTrainingConfirmationFromTextBox(game::CTextBoxInterf* textBox,
+                                            const char* nativeValue);
+
+void applyTrainingConfirmationToDialog(game::CDialogInterf* dialog);
 
 bool trainerCampUiRecentlyActive();
 

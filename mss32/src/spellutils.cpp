@@ -22,11 +22,28 @@
 // ============================================================
 
 #include "spellutils.h"
+#include "globaldata.h"
+#include "strategicspell.h"
 #include "version.h"
 
 #include <array>
 
 namespace game::SpellUtilsApi {
+
+static TStrategicSpell* __stdcall findSpellByIdEditor(CMidgardID* spellId)
+{
+    if (!spellId) {
+        return nullptr;
+    }
+
+    const auto& globalApi = GlobalDataApi::get();
+    auto** globalData = globalApi.getGlobalData ? globalApi.getGlobalData() : nullptr;
+    if (!globalData || !*globalData || !(*globalData)->spells || !globalApi.findById) {
+        return nullptr;
+    }
+
+    return static_cast<TStrategicSpell*>(globalApi.findById((*globalData)->spells, spellId));
+}
 
 // clang-format off
 
@@ -49,7 +66,7 @@ static std::array<Api, 4> functions = {{
 
     // Scenario Editor
     Api{
-        (Api::FindSpellById)0x005dbef3
+        (Api::FindSpellById)&findSpellByIdEditor
     }
 }};
 

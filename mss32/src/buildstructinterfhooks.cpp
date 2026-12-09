@@ -1,4 +1,19 @@
 #include "buildstructinterfhooks.h"
+#include "cityupgradepricetext.h"
+#include "defaultresourcecosts.h"
+#include "enrollunitinterfhooks.h"
+#include "fortcategory.h"
+#include "gameutils.h"
+#include "midplayer.h"
+#include "midvillage.h"
+#include "phasegame.h"
+#include "pricedisplayhooks.h"
+#include "racetype.h"
+#include "spellpricehooks.h"
+#include <cctype>
+#include <cstring>
+#include <Windows.h>
+#include <intrin.h>
 #include "autodialog.h"
 #include "borderedimg.h"
 #include "buildstructinterf.h"
@@ -22,6 +37,7 @@
 #include "usracialsoldier.h"
 #include "ussoldier.h"
 #include "usunitimpl.h"
+#include "settings.h"
 #include "usersettings.h"
 #include "utils.h"
 #include <algorithm>
@@ -63,6 +79,303 @@ struct LayoutState
 };
 
 LayoutState layoutState;
+
+game::Bank g_lastBuildingCost{};
+bool g_haveLastBuildingCost = false;
+bool g_lastCostIsCityUpgrade = false;
+DWORD g_lastBuildingCostTick = 0;
+game::Bank g_cityUpgradeCost{};
+bool g_haveCityUpgradeCost = false;
+DWORD g_cityUpgradeCostTick = 0;
+
+using NativeCityUpgradeCostCalculator = game::Bank*(__stdcall*)(
+    game::Bank*, const game::IMidgardObjectMap*, const game::CMidgardID*,
+    const game::CMidgardID*);
+NativeCityUpgradeCostCalculator g_nativeCityUpgradeCostCalculator = nullptr;
+
+std::size_t findDecimalToken(const std::string& text, const std::string& number)
+{
+    if (number.empty())
+        return std::string::npos;
+    for (auto position = text.find(number); position != std::string::npos;
+         position = text.find(number, position + 1)) {
+        const auto before = position == 0 ? '\0' : text[position - 1];
+        const auto afterPosition = position + number.size();
+        const auto after = afterPosition >= text.size() ? '\0' : text[afterPosition];
+        if (!std::isdigit(static_cast<unsigned char>(before))
+            && !std::isdigit(static_cast<unsigned char>(after)))
+            return position;
+    }
+    return std::string::npos;
+}
+
+bool isCityUpgradeMessageText(const char* value)
+{
+    if (!value || !*value)
+        return false;
+    static constexpr char citySentence[] =
+        "\xD7\xF2\xEE\xE1\xFB \xEE\xF2\xF1\xF2\xF0\xEE\xE8\xF2\xFC";
+    static constexpr char cityVerb[] =
+        "\xEE\xF2\xF1\xF2\xF0\xEE\xE8\xF2\xFC";
+    return std::strstr(value, citySentence) != nullptr
+        || std::strstr(value, cityVerb) != nullptr;
+}
+
+bool isBuildingConfirmationMessageText(const char* value)
+{
+    if (!value || !*value)
+        return false;
+    static constexpr char buildStem[] =
+        "\xEF\xEE\xF1\xF2\xF0\xEE";
+    return std::strstr(value, buildStem) != nullptr;
+}
+
+std::string formatInlineExtraResourcePrice(const game::Bank& cost)
+{
+    std::string text = formatBankPriceWithoutGold(cost);
+    for (std::size_t position = 0; position < text.size();) {
+        if (text[position] != '\r' && text[position] != '\n') {
+            ++position;
+            continue;
+        }
+
+        const auto start = position;
+        while (position < text.size()
+               && (text[position] == '\r' || text[position] == '\n')) {
+            ++position;
+        }
+        text.replace(start, position - start, "\xE8 "); // CP1251: "и "
+        position = start + 2;
+    }
+    return text;
+}
+
+std::string insertInlineExtraResourcePrice(const char* nativeValue,
+                                           int gold,
+                                           const std::string& extra)
+{
+    if (!nativeValue || !*nativeValue || extra.empty())
+        return {};
+
+    const bool cityMessage = isCityUpgradeMessageText(nativeValue);
+    const auto insertedText = cityMessage
+        ? " " + extra
+        : std::string{" \xE8 "} + extra;
+    std::string text;
+    if (!city_upgrade_text::insertAfterGoldSentence(
+            nativeValue, gold, insertedText, cityMessage, text)) {
+        return {};
+    }
+    return text;
+}
+
+game::CDialogInterf* parentDialogForTextBox(game::CTextBoxInterf* textBox)
+{
+    using namespace game;
+    if (!textBox || !textBox->interfaceData)
+        return nullptr;
+    CInterface* current = textBox;
+    for (int depth = 0; current && depth < 8; ++depth) {
+        if (!current->interfaceData || !current->interfaceData->parent)
+            break;
+        current = current->interfaceData->parent;
+        auto* candidate = reinterpret_cast<CDialogInterf*>(current);
+        if (candidate->data
+            && std::strcmp(candidate->data->dialogName, "DLG_MESSAGE_BOX") == 0)
+            return candidate;
+    }
+    return nullptr;
+}
+
+void rememberBuildingCost(const game::Bank& cost, bool cityUpgrade)
+{
+    g_lastBuildingCost = cost;
+    g_haveLastBuildingCost = true;
+    g_lastCostIsCityUpgrade = cityUpgrade;
+    g_lastBuildingCostTick = GetTickCount();
+    if (cityUpgrade) {
+        g_cityUpgradeCost = cost;
+        g_haveCityUpgradeCost = true;
+        g_cityUpgradeCostTick = g_lastBuildingCostTick;
+    }
+}
+
+void applyBuildingResourceCost(const game::TBuildingType* building)
+{
+    if (!building || !building->data) {
+        return;
+    }
+
+    game::Bank dbfCost{};
+    if (!lookupBuildingResourceCost(idToString(&building->id, true), dbfCost)) {
+        return;
+    }
+
+    if (building->data->cost != dbfCost) {
+        building->data->cost = dbfCost;
+    }
+}
+
+void rememberCityUpgradeCostImpl(game::CPhaseGame* phaseGame,
+                                 const game::CMidgardID* cityId)
+{
+    using namespace game;
+    g_haveLastBuildingCost = false;
+    g_lastCostIsCityUpgrade = false;
+    g_haveCityUpgradeCost = false;
+    if (!phaseGame || !cityId)
+        return;
+
+    auto* objectMap = CPhaseApi::get().getDataCache(&phaseGame->phase);
+    if (!objectMap)
+        return;
+
+    auto* fort = getFort(objectMap, cityId);
+    if (!fort || !fort->vftable)
+        return;
+    const auto* fortVftable = static_cast<const CFortificationVftable*>(fort->vftable);
+    if (!fortVftable->getCategory(fort)
+        || fortVftable->getCategory(fort) != FortCategories::get().village)
+        return;
+
+    const auto* village = static_cast<const CMidVillage*>(fort);
+    const auto* player = getPlayer(objectMap, &village->ownerId);
+    const TRaceType* race = player ? player->raceType : nullptr;
+
+    const int currentTier = village->tierLevel;
+
+    if (!race && player) {
+        const auto globalDataPtr = GlobalDataApi::get().getGlobalData();
+        const auto* globalData = globalDataPtr ? *globalDataPtr : nullptr;
+        if (globalData && globalData->races) {
+            race = static_cast<const TRaceType*>(
+                GlobalDataApi::get().findById(*globalData->races, &player->raceId));
+        }
+    }
+
+    if (!race || !race->data || !race->data->cityInfo) {
+        spdlog::warn("[CITY_COST] no live race city table city={} owner={} tier={}",
+                     cityId->value, village->ownerId.value, currentTier);
+        return;
+    }
+
+    struct NativeCityTierVector
+    {
+        game::TRaceTypeCityTierEntry* bgn;
+        game::TRaceTypeCityTierEntry* end;
+        game::TRaceTypeCityTierEntry* allocatedMemEnd;
+        void* allocator;
+    };
+    const auto* tiers = reinterpret_cast<const NativeCityTierVector*>(
+        race->data->cityInfo->entries);
+    if (!tiers || !tiers->bgn || !tiers->end || tiers->end < tiers->bgn) {
+        spdlog::warn("[CITY_COST] invalid native city tier vector city={} race={} tier={}",
+                     cityId->value, idToString(&race->id, true), currentTier);
+        return;
+    }
+    const auto count = static_cast<std::size_t>(tiers->end - tiers->bgn);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto* entry = tiers->bgn + index;
+        if (!entry || entry->tier != currentTier || !entry->data)
+            continue;
+        rememberBuildingCost(entry->data->upgradePrice, true);
+        return;
+    }
+
+    spdlog::warn("[CITY_COST] no native tier entry city={} race={} tier={}",
+                 cityId->value, idToString(&race->id, true), currentTier);
+}
+
+const game::TBuildingType* findBuildingSafely(const game::CMidgardID* id)
+{
+    const game::TBuildingType* result = nullptr;
+    __try {
+        result = getBuilding(id);
+    } __except (1) {
+        result = nullptr;
+    }
+    return result;
+}
+
+void updateBuildingConfirmationFromTextBoxImpl(game::CTextBoxInterf* textBox,
+                                                const char* nativeValue)
+{
+    using namespace game;
+    if (!textBox || !nativeValue || !*nativeValue
+        || !g_haveLastBuildingCost || GetTickCount() - g_lastBuildingCostTick > 60000)
+        return;
+    if (!textBox->data && !isCityUpgradeMessageText(nativeValue))
+        return;
+    if (!isCityUpgradeMessageText(nativeValue)
+        && !isBuildingConfirmationMessageText(nativeValue))
+        return;
+    const auto extraText = formatInlineExtraResourcePrice(g_lastBuildingCost);
+    const auto* extra = extraText.c_str();
+    if (extraText.empty())
+        return;
+    if (g_lastBuildingCost.gold <= 0)
+        return;
+    const auto gold = std::to_string(static_cast<int>(g_lastBuildingCost.gold));
+    if (findDecimalToken(nativeValue, gold) == std::string::npos
+        || std::strstr(nativeValue, extra))
+        return;
+
+    const auto text = insertInlineExtraResourcePrice(
+        nativeValue, static_cast<int>(g_lastBuildingCost.gold), extraText);
+    if (text.empty())
+        return;
+    static thread_local bool updating = false;
+    if (updating || !getOriginalFunctions().textBoxSetString)
+        return;
+    updating = true;
+    getOriginalFunctions().textBoxSetString(textBox, text.c_str());
+    updating = false;
+}
+
+void cityUpgradeImageTextSetHookedImpl(game::CImage2Text* thisptr, const char* value)
+{
+    using namespace game;
+    if (tryUpdateMageSpellListImageText(thisptr, value))
+        return;
+    if (tryUpdateMercenaryImageText(thisptr, value))
+        return;
+    if (!thisptr || !value || !*value || !g_haveLastBuildingCost
+        || GetTickCount() - g_lastBuildingCostTick > 60000) {
+        if (getOriginalFunctions().image2TextSetText)
+            getOriginalFunctions().image2TextSetText(thisptr, value);
+        return;
+    }
+
+    if (!isCityUpgradeMessageText(value)
+        && !isBuildingConfirmationMessageText(value)) {
+        getOriginalFunctions().image2TextSetText(thisptr, value);
+        return;
+    }
+
+    const auto extra = formatInlineExtraResourcePrice(g_lastBuildingCost);
+    if (extra.empty() || g_lastBuildingCost.gold <= 0) {
+        getOriginalFunctions().image2TextSetText(thisptr, value);
+        return;
+    }
+    const auto gold = std::to_string(static_cast<int>(g_lastBuildingCost.gold));
+    if (findDecimalToken(value, gold) == std::string::npos
+        || std::strstr(value, extra.c_str())) {
+        getOriginalFunctions().image2TextSetText(thisptr, value);
+        return;
+    }
+
+    const auto text = insertInlineExtraResourcePrice(
+        value, static_cast<int>(g_lastBuildingCost.gold), extra);
+    if (text.empty()) {
+        getOriginalFunctions().image2TextSetText(thisptr, value);
+        return;
+    }
+    getOriginalFunctions().image2TextSetText(thisptr, text.c_str());
+    spdlog::info(g_lastCostIsCityUpgrade
+                     ? "[CITY_COST] image confirmation extra='{}'"
+                     : "[BUILD_COST] image confirmation extra='{}'",
+                 extra);
+}
 
 game::RttiInfo<game::CInterfaceVftable> buildStructRttiInfo{};
 game::CInterfaceVftable::HandleMouse buildStructHandleMouse{};
@@ -708,6 +1021,177 @@ void showUpgradePaths(game::CBuildStructInterf* interf,
 
 } // namespace
 
+void updateBuildingConfirmationFromTextBox(game::CTextBoxInterf* textBox,
+                                            const char* nativeValue)
+{
+    __try {
+        updateBuildingConfirmationFromTextBoxImpl(textBox, nativeValue);
+    } __except (1) {
+        spdlog::debug("[BUILD_COST] confirmation refresh skipped after invalid UI state");
+    }
+}
+
+void __fastcall cityUpgradeImageTextSetHooked(game::CImage2Text* thisptr,
+                                               int /*edx*/,
+                                               const char* value)
+{
+    __try {
+        cityUpgradeImageTextSetHookedImpl(thisptr, value);
+    } __except (1) {
+        if (getOriginalFunctions().image2TextSetText)
+            getOriginalFunctions().image2TextSetText(thisptr, value);
+        spdlog::debug("[CITY_COST] image confirmation refresh skipped after invalid UI state");
+    }
+}
+
+void rememberCityUpgradeCost(game::CPhaseGame* phaseGame,
+                             const game::CMidgardID* cityId)
+{
+    __try {
+        rememberCityUpgradeCostImpl(phaseGame, cityId);
+    } __except (1) {
+        g_haveLastBuildingCost = false;
+        g_lastCostIsCityUpgrade = false;
+        g_haveCityUpgradeCost = false;
+        spdlog::debug("[CITY_COST] city upgrade lookup skipped after invalid game state");
+    }
+}
+
+bool isCityUpgradeCostCalculatorCallSite(std::uintptr_t returnAddress)
+{
+    return returnAddress == 0x004b4078u;
+}
+
+game::Bank* __stdcall cityUpgradeCostCalculatorHooked(
+    game::Bank* result,
+    const game::IMidgardObjectMap* objectMap,
+    const game::CMidgardID* firstId,
+    const game::CMidgardID* secondId)
+{
+    if (!g_nativeCityUpgradeCostCalculator) {
+        return result;
+    }
+
+    auto* nativeResult = g_nativeCityUpgradeCostCalculator(result, objectMap, firstId,
+                                                            secondId);
+    const auto returnAddress = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    if (!nativeResult || !isCityUpgradeCostCalculatorCallSite(returnAddress)) {
+        return nativeResult;
+    }
+
+    rememberBuildingCost(*nativeResult, true);
+    return nativeResult;
+}
+
+void** cityUpgradeCostCalculatorOriginalSlot()
+{
+    return reinterpret_cast<void**>(&g_nativeCityUpgradeCostCalculator);
+}
+
+void applyCityUpgradeConfirmationToDialogImpl(game::CDialogInterf* dialog)
+{
+    using namespace game;
+    if (!dialog || !dialog->data
+        || (std::strcmp(dialog->data->dialogName, "DLG_MESSAGE_BOX") != 0
+            && std::strcmp(dialog->data->dialogName, "DLG_MESSAGEBOX") != 0)
+        || !g_haveCityUpgradeCost
+        || GetTickCount() - g_cityUpgradeCostTick > 60000)
+        return;
+
+    auto* info = CDialogInterfApi::get().findTextBox(dialog, "TXT_INFO");
+    if (!info || !info->data || !info->data->text.string)
+        return;
+    const char* nativeValue = info->data->text.string;
+    const auto extra = formatInlineExtraResourcePrice(g_cityUpgradeCost);
+    if (extra.empty() || g_cityUpgradeCost.gold <= 0)
+        return;
+    const auto gold = std::to_string(static_cast<int>(g_cityUpgradeCost.gold));
+    if (findDecimalToken(nativeValue, gold) == std::string::npos
+        || std::strstr(nativeValue, extra.c_str()))
+        return;
+
+    const auto text = insertInlineExtraResourcePrice(
+        nativeValue, static_cast<int>(g_cityUpgradeCost.gold), extra);
+    if (text.empty())
+        return;
+    if (!getOriginalFunctions().textBoxSetString)
+        return;
+    static thread_local bool updating = false;
+    if (updating)
+        return;
+    updating = true;
+    getOriginalFunctions().textBoxSetString(info, text.c_str());
+    updating = false;
+}
+
+void applyCityUpgradeConfirmationToDialog(game::CDialogInterf* dialog)
+{
+    __try {
+        applyCityUpgradeConfirmationToDialogImpl(dialog);
+    } __except (1) {
+        spdlog::debug("[CITY_COST] dialog confirmation refresh skipped after invalid UI state");
+    }
+}
+
+bool patchCityUpgradeMessage(const char* nativeValue, std::string& patchedValue)
+{
+    patchedValue.clear();
+    if (!nativeValue || !*nativeValue || !isCityUpgradeMessageText(nativeValue)
+        || !g_haveCityUpgradeCost
+        || GetTickCount() - g_cityUpgradeCostTick > 60000
+        || g_cityUpgradeCost.gold <= 0) {
+        return false;
+    }
+
+    const auto extra = formatInlineExtraResourcePrice(g_cityUpgradeCost);
+    if (extra.empty())
+        return false;
+
+    const auto gold = std::to_string(static_cast<int>(g_cityUpgradeCost.gold));
+    if (findDecimalToken(nativeValue, gold) == std::string::npos
+        || std::strstr(nativeValue, extra.c_str())) {
+        return false;
+    }
+
+    auto text = insertInlineExtraResourcePrice(
+        nativeValue, static_cast<int>(g_cityUpgradeCost.gold), extra);
+    if (text.empty())
+        return false;
+
+    patchedValue = std::move(text);
+    return true;
+}
+
+bool patchBuildingConfirmationMessage(const char* nativeValue, std::string& patchedValue)
+{
+    patchedValue.clear();
+    if (!nativeValue || !*nativeValue || isCityUpgradeMessageText(nativeValue)
+        || !g_haveLastBuildingCost || g_lastCostIsCityUpgrade
+        || GetTickCount() - g_lastBuildingCostTick > 60000
+        || g_lastBuildingCost.gold <= 0) {
+        return false;
+    }
+
+    if (!isBuildingConfirmationMessageText(nativeValue))
+        return false;
+
+    const auto extra = formatInlineExtraResourcePrice(g_lastBuildingCost);
+    if (extra.empty())
+        return false;
+    const auto gold = std::to_string(static_cast<int>(g_lastBuildingCost.gold));
+    if (findDecimalToken(nativeValue, gold) == std::string::npos
+        || std::strstr(nativeValue, extra.c_str())) {
+        return false;
+    }
+
+    auto text = insertInlineExtraResourcePrice(
+        nativeValue, static_cast<int>(g_lastBuildingCost.gold), extra);
+    if (text.empty())
+        return false;
+    patchedValue = std::move(text);
+    return true;
+}
+
 void __stdcall buildStructInterfUpdateBuildingPopupHooked(const game::IMidgardObjectMap* objectMap,
                                                           const game::CMidgardID* playerId,
                                                           const game::TBuildingType* building,
@@ -726,6 +1210,10 @@ void __stdcall buildStructInterfUpdateBuildingPopupHooked(const game::IMidgardOb
     if (paths.size() > 1) {
         restorePopupControls(dialog);
         showPopupUpgradePaths(dialog, paths);
+    }
+    if (gameSettings().showAdditionalResourcePrices && building->data) {
+        applyBuildingResourceCost(building);
+        rememberBuildingCost(building->data->cost, false);
     }
 }
 
@@ -749,6 +1237,12 @@ void __fastcall buildStructInterfUpdateBuildingInfoHooked(game::CBuildStructInte
     const auto& buildingId = thisptr->data->buildingId;
     if (game::CMidgardIDApi::get().getType(&buildingId) != game::IdType::Building) {
         return;
+    }
+    if (gameSettings().showAdditionalResourcePrices) {
+        if (const auto* building = findBuildingSafely(&buildingId); building && building->data) {
+            applyBuildingResourceCost(building);
+            rememberBuildingCost(building->data->cost, false);
+        }
     }
 
     if (!thisptr->data->displayedUnit) {

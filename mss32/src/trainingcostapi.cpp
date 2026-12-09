@@ -17,6 +17,8 @@ static std::array<Api, 4> functions = {{
         (const void*)0x5d9084,
         (const void*)0x5e16ce,
         (const void*)0x5e173f,
+        (Api::TrainingStatus)0x5e163d,
+        (Api::CountTrainablePoints)0x5e1661,
     },
     Api{
         (Api::TrainUnitAtTrainer)0x5d8f5d,
@@ -29,6 +31,8 @@ static std::array<Api, 4> functions = {{
         (const void*)0x5d9084,
         (const void*)0x5e16ce,
         (const void*)0x5e173f,
+        (Api::TrainingStatus)0x5e163d,
+        (Api::CountTrainablePoints)0x5e1661,
     },
     Api{
         (Api::TrainUnitAtTrainer)0x5d7c6b,
@@ -41,6 +45,8 @@ static std::array<Api, 4> functions = {{
         (const void*)0x5d7d92,
         (const void*)0,
         (const void*)0,
+        (Api::TrainingStatus)0,
+        (Api::CountTrainablePoints)0,
     },
     Api{
         (Api::TrainUnitAtTrainer)0,
@@ -53,6 +59,8 @@ static std::array<Api, 4> functions = {{
         (const void*)0,
         (const void*)0,
         (const void*)0,
+        (Api::TrainingStatus)0,
+        (Api::CountTrainablePoints)0,
     },
 }};
 

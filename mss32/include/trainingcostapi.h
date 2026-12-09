@@ -51,6 +51,18 @@ struct Api
 
     const void* countCopyReturnTrainable;
     const void* countStepReturnTrainable;
+
+    /** 0 when the unit can be trained; 4 is the "not enough gold" refusal. */
+    using TrainingStatus = int(__stdcall*)(const IMidgardObjectMap* objectMap,
+                                           const CMidgardID* playerId,
+                                           const CMidgardID* unitId);
+    /** Experience points the player can pay for (every resource of TRAINING_C). */
+    using CountTrainablePoints = int(__stdcall*)(const IMidgardObjectMap* objectMap,
+                                                 const CMidgardID* playerId,
+                                                 const CMidgardID* unitId);
+
+    TrainingStatus trainingStatus;
+    CountTrainablePoints countTrainablePoints;
 };
 
 Api& get();

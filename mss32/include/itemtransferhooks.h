@@ -27,6 +27,9 @@ struct CPhaseGame;
 struct CExchangeInterf;
 struct CPickUpDropInterf;
 struct CSiteMerchantInterf;
+struct CTextBoxInterf;
+struct CDialogInterf;
+struct CEncParamBase;
 } // namespace game
 
 namespace hooks {
@@ -58,6 +61,18 @@ game::CSiteMerchantInterf* __fastcall siteMerchantInterfCtorHooked(
     game::CPhaseGame* phaseGame,
     game::CMidgardID* stackId,
     game::CMidgardID* merchantId);
+
+void updateMerchantDescriptionFromTextBox(game::CTextBoxInterf* textBox,
+                                          const char* nativeValue);
+
+/** Refreshes the merchant's item paper after the popup dialog is shown. */
+void refreshMerchantItemPopup(game::CDialogInterf* dialog);
+
+/** Returns true for the item-paper dialog variants used by merchant layouts. */
+bool isMerchantItemDialogName(const char* dialogName) noexcept;
+
+/** Captures the exact item id passed to the stock encyclopedia item paper. */
+void rememberMerchantPopupItemFromEncParam(const game::CEncParamBase* encParam);
 
 } // namespace hooks
 

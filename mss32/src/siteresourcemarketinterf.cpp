@@ -46,6 +46,7 @@
 #include "paperdollchildinterf.h"
 #include "phasegame.h"
 #include "pictureinterf.h"
+#include "pricedisplayhooks.h"
 #include "radiobuttoninterf.h"
 #include "resetstackext.h"
 #include "scripts.h"
@@ -1138,6 +1139,7 @@ game::CInterface* createSiteResourceMarketInterf(game::ITask* task,
         sizeof(CSiteResourceMarketInterf));
 
     CMidDragDropInterfApi::get().constructor(interf, dialogName, task, phaseGame);
+    rememberPricePhase(phaseGame);
     static bool firstTime{true};
     if (firstTime) {
         firstTime = false;

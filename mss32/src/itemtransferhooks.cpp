@@ -1,4 +1,4 @@
-ï»¿/*
+/*
  * This file is part of the modding toolset for Disciples 2.
  * (https://github.com/VladimirMakeev/D2ModdingToolset)
  * Copyright (C) 2021 Vladimir Makeev.
@@ -19,7 +19,9 @@
 
 #include "itemtransferhooks.h"
 #include "button.h"
+#include "buildstructinterfhooks.h"
 #include "citystackinterf.h"
+#include "encparambase.h"
 #include "dialoginterf.h"
 #include "dynamiccast.h"
 #include "exchangeinterf.h"
@@ -33,33 +35,824 @@
 #include "listbox.h"
 #include "mempool.h"
 #include "menubase.h"
+#include "merchantoffertext.h"
 #include "midbag.h"
 #include "midgardmsgbox.h"
 #include "midgardobjectmap.h"
 #include "miditem.h"
+#include "midsitemerchant.h"
 #include "midmsgboxbuttonhandlerstd.h"
 #include "midstack.h"
 #include "netmessages.h"
 #include "originalfunctions.h"
 #include "phasegame.h"
+#include "pricedisplayhooks.h"
+#include "pricedisplayhooks.h"
 #include "pickupdropinterf.h"
 #include "midserver.h"
 #include "scenarioinfo.h"
 #include "scenarioview.h"
 #include "settings.h"
 #include "sitemerchantinterf.h"
+#include "spellpricetext.h"
 #include "textids.h"
+#include "textboxinterf.h"
 #include "utils.h"
 #include "visitors.h"
 #include <gameutils.h>
 #include <optional>
 #include "midscenvariables.h"
 #include <spdlog/spdlog.h>
+#include <cstring>
+#include <string>
 #include <vector>
 #include <windows.h>
 #include <usersettings.h>
 
 namespace hooks {
+
+bool isMerchantItemDialogName(const char* dialogName) noexcept
+{
+    if (!dialogName || !*dialogName)
+        return false;
+    return std::strcmp(dialogName, "DLG_R_C_ITEM") == 0
+        || std::strcmp(dialogName, "DLG_ITEM") == 0
+        || std::strstr(dialogName, "DLG_R_C_ITEM_") != nullptr
+        || std::strstr(dialogName, "DLG_ITEM_") != nullptr;
+}
+
+bool isExitGameMessage(const char* value) noexcept
+{
+    if (!value || !*value)
+        return false;
+    static constexpr char exitStem[] =
+        "\xC2\xFB\xE9\xF2\xE8 \xE8\xE7 \xE8\xE3\xF0\xFB";
+    return std::strstr(value, exitStem) != nullptr;
+}
+
+namespace {
+
+game::CSiteMerchantInterf* g_lastMerchant{};
+game::CMidgardID g_lastMerchantPopupItemId = game::emptyId;
+bool g_haveMerchantPopupItemId = false;
+game::Bank g_lastMerchantPopupBank{};
+
+std::string normalizePriceText(const std::string& value)
+{
+    std::string result;
+    result.reserve(value.size());
+    bool spacePending = false;
+    for (const auto ch : value) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (ch == '\r' || ch == '\n' || ch == '\t' || byte == 0x20) {
+            spacePending = !result.empty();
+            continue;
+        }
+        if (spacePending) {
+            result.push_back(' ');
+            spacePending = false;
+        }
+        result.push_back(ch);
+    }
+    if (spacePending && !result.empty())
+        result.push_back(' ');
+    while (!result.empty() && result.back() == ' ')
+        result.pop_back();
+    return result;
+}
+
+bool containsPriceText(const std::string& nativeText, const std::string& priceText)
+{
+    const auto normalizedPrice = normalizePriceText(priceText);
+    return normalizedPrice.empty()
+           || normalizePriceText(nativeText).find(normalizedPrice) != std::string::npos;
+}
+
+void rememberMerchant(game::CSiteMerchantInterf* merchant)
+{
+    if (merchant) {
+        g_lastMerchant = merchant;
+        g_haveMerchantPopupItemId = false;
+        g_lastMerchantPopupItemId = game::emptyId;
+        g_lastMerchantPopupBank = {};
+    }
+}
+
+const game::CItemBase* findGlobalMerchantItem(const game::CMidgardID& itemId)
+{
+    using namespace game;
+    const auto globalDataPtr = GlobalDataApi::get().getGlobalData();
+    const auto* globalData = globalDataPtr ? *globalDataPtr : nullptr;
+    if (!globalData || !globalData->itemTypes)
+        return nullptr;
+    return GlobalDataApi::get().findItemById(globalData->itemTypes, &itemId);
+}
+
+game::CDialogInterf* merchantDialog(game::CSiteMerchantInterf* merchant)
+{
+    using namespace game;
+    if (!merchant || !merchant->data || !merchant->dragDropInterf.dragAndDropInterfData)
+        return nullptr;
+    auto dialog = CDragAndDropInterfApi::get().getDialog(&merchant->dragDropInterf);
+    return dialog && dialog->data && std::strcmp(dialog->data->dialogName, "DLG_MERCHANT") == 0
+               ? dialog
+               : nullptr;
+}
+
+game::CMidSiteMerchant* merchantSite(game::CSiteMerchantInterf* merchant)
+{
+    using namespace game;
+    if (!merchant || !merchant->data || !merchant->dragDropInterf.phaseGame)
+        return nullptr;
+    auto objectMap = CPhaseApi::get().getDataCache(&merchant->dragDropInterf.phaseGame->phase);
+    if (!objectMap)
+        return nullptr;
+    auto* object = objectMap->vftable->findScenarioObjectById(objectMap, &merchant->data->merchantId);
+    return object ? static_cast<CMidSiteMerchant*>(object) : nullptr;
+}
+
+const char* safeGlobalText(const game::CMidgardID& textId)
+{
+    __try {
+        return getGlobalText(textId);
+    } __except (1) {
+        return nullptr;
+    }
+}
+
+std::string itemDisplayName(const game::CItemBase* item)
+{
+    if (!item || !item->data)
+        return {};
+    const auto* text = safeGlobalText(item->data->name.id);
+    return text ? spell_price_text::normalizedName(text) : std::string{};
+}
+
+/**
+ * Finds one of the open merchant's goods by its displayed name.  Returns
+ * nullptr when no item or several items with different prices carry the name.
+ */
+const game::CItemBase* merchantItemByName(game::CSiteMerchantInterf* merchant,
+                                          const std::string& name,
+                                          const std::string& alternativeName = {})
+{
+    if (name.empty() || !merchantDialog(merchant))
+        return nullptr;
+    auto* site = merchantSite(merchant);
+    if (!site)
+        return nullptr;
+    const game::CItemBase* match{};
+    for (auto it = site->items.begin(); it != site->items.end(); ++it) {
+        const auto* item = findGlobalMerchantItem(it->first);
+        const auto itemName = itemDisplayName(item);
+        if (itemName.empty() || (itemName != name && itemName != alternativeName))
+            continue;
+        if (match && match->data && item->data && !(match->data->value == item->data->value))
+            return nullptr;
+        match = item;
+    }
+    return match;
+}
+
+/**
+ * Selling price of the visiting hero's own item with the displayed name, as the
+ * server pays it (all resources, GVars sell ratio).  False when the hero has no
+ * such item or several of them with different prices.
+ */
+bool heroItemSellingPrice(game::CSiteMerchantInterf* merchant,
+                          const std::string& name,
+                          const std::string& alternativeName,
+                          game::Bank& price)
+{
+    using namespace game;
+    if (name.empty() || !merchantDialog(merchant) || !merchant->dragDropInterf.phaseGame)
+        return false;
+    auto objectMap = CPhaseApi::get().getDataCache(&merchant->dragDropInterf.phaseGame->phase);
+    if (!objectMap)
+        return false;
+    auto stackObj = objectMap->vftable->findScenarioObjectById(objectMap,
+                                                               &merchant->data->stackId);
+    if (!stackObj)
+        return false;
+    const auto& rtti = RttiApi::rtti();
+    auto stack = (CMidStack*)RttiApi::get().dynamicCast(stackObj, 0, rtti.IMidScenarioObjectType,
+                                                        rtti.CMidStackType, 0);
+    if (!stack)
+        return false;
+
+    auto& inventory = stack->inventory;
+    const int count = inventory.vftable->getItemsCount(&inventory);
+    bool found = false;
+    for (int i = 0; i < count; ++i) {
+        const auto* itemId = inventory.vftable->getItem(&inventory, i);
+        const auto itemName = itemDisplayName(getGlobalItemById(objectMap, itemId));
+        if (itemName.empty() || (itemName != name && itemName != alternativeName))
+            continue;
+        Bank itemPrice{};
+        CMidItemApi::get().getSellingPrice(&itemPrice, objectMap, itemId);
+        if (found && !(itemPrice == price))
+            return false;
+        price = itemPrice;
+        found = true;
+    }
+    return found;
+}
+
+/** The merchant's offer to buy the hero's item ("ß êóïëþ ó âàñ ýòó âåùü çà 300 ..."). */
+bool isSaleOffer(const std::string& text)
+{
+    for (const auto* id : {"X005TA0101", "X005TA0589"}) {
+        if (merchant_offer_text::madeFromTemplate(text, getInterfaceText(id), "%PRICE%"))
+            return true;
+    }
+    return false;
+}
+
+/**
+ * The first visible line of DLG_MERCHANT's TXT_DESCRIPTION names the item that
+ * is selected or held in the hand, e.g. "Ðóííûé êàìåíü (Àðòåôàêò)".  `bare`
+ * receives the name without the category in parentheses.
+ */
+bool describedItemName(const std::string& description, std::string& full, std::string& bare)
+{
+    full.clear();
+    bare.clear();
+    bool literal{};
+    for (const auto& line : spell_price_text::splitLines(description, literal)) {
+        full = spell_price_text::normalizedName(merchant_offer_text::descriptionName(line));
+        if (!full.empty())
+            break;
+    }
+    if (full.empty())
+        return false;
+    bare = full;
+    const auto open = full.rfind(" (");
+    if (open != std::string::npos && full.back() == ')')
+        bare = full.substr(0, open);
+    return true;
+}
+
+/**
+ * Name in the parentheses of "Ýòîò ïðåäìåò (Èìÿ (Êàòåãîðèÿ)) ñòîèò 50. ...",
+ * with the category; see merchant_offer_text::parenthesizedName.
+ */
+std::string parenthesizedItemName(const std::string& text)
+{
+    const auto name = merchant_offer_text::parenthesizedName(text);
+    return name.empty() ? std::string{} : spell_price_text::normalizedName(name);
+}
+
+const game::CItemBase* findMerchantItem(game::CSiteMerchantInterf* merchant,
+                                        int selectedIndex)
+{
+    using namespace game;
+    if (!merchant || !merchant->data || selectedIndex < 0 || !merchant->dragDropInterf.phaseGame)
+        return nullptr;
+    auto* site = merchantSite(merchant);
+    if (!site)
+        return nullptr;
+    if (selectedIndex >= static_cast<int>(site->items.length))
+        return nullptr;
+    const CMidgardID* itemId = nullptr;
+    int index = 0;
+    for (auto it = site->items.begin(); it != site->items.end(); ++it, ++index) {
+        if (index == selectedIndex) {
+            itemId = &it->first;
+            break;
+        }
+    }
+    if (!itemId)
+        return nullptr;
+    return findGlobalMerchantItem(*itemId);
+}
+
+game::CDialogInterf* parentDialog(game::CTextBoxInterf* textBox)
+{
+    using namespace game;
+    if (!textBox || !textBox->interfaceData)
+        return nullptr;
+
+    CInterface* current = textBox;
+    for (int depth = 0; current && depth < 8; ++depth) {
+        if (!current->interfaceData || !current->interfaceData->parent)
+            break;
+        current = current->interfaceData->parent;
+        auto candidate = reinterpret_cast<CDialogInterf*>(current);
+        if (!candidate->data)
+            continue;
+        const auto* name = candidate->data->dialogName;
+        if (std::strcmp(name, "DLG_MESSAGE_BOX") == 0
+            || std::strcmp(name, "DLG_MESSAGEBOX") == 0
+            || std::strcmp(name, "DLG_MERCHANT") == 0
+            || isMerchantItemDialogName(name))
+            return candidate;
+    }
+    return nullptr;
+}
+
+const game::CItemBase* selectedMerchantItem()
+{
+    using namespace game;
+    auto* merchant = g_lastMerchant;
+    if (!merchantDialog(merchant))
+        return nullptr;
+    if (g_haveMerchantPopupItemId) {
+        if (const auto* item = findGlobalMerchantItem(g_lastMerchantPopupItemId))
+            return item;
+    }
+    auto dialog = merchantDialog(merchant);
+    if (!dialog)
+        return nullptr;
+    CListBoxInterf* merchantList{};
+    for (const auto* listName : {"MLBOX_LINVENTORY", "MLBOX_RINVENTORY"}) {
+        if (!CDialogInterfApi::get().findControl(dialog, listName))
+            continue;
+        merchantList = CDialogInterfApi::get().findListBox(dialog, listName);
+        if (merchantList)
+            break;
+    }
+    if (!merchantList || !merchantList->listBoxData)
+        return nullptr;
+    int selectedIndex = -1;
+    if (merchantList->listBoxData->selectedElement >= 0) {
+        selectedIndex = merchantList->listBoxData->selectedElement;
+    } else if (CListBoxInterfApi::get().selectedIndex) {
+        __try {
+            selectedIndex = CListBoxInterfApi::get().selectedIndex(merchantList);
+        } __except (1) {
+            selectedIndex = -1;
+        }
+    }
+    return findMerchantItem(merchant, selectedIndex);
+}
+
+void setText(game::CTextBoxInterf* textBox, const std::string& text)
+{
+    static thread_local bool updating = false;
+    if (updating || !getOriginalFunctions().textBoxSetString)
+        return;
+    updating = true;
+    getOriginalFunctions().textBoxSetString(textBox, text.c_str());
+    updating = false;
+}
+
+void setTextIfChanged(game::CTextBoxInterf* textBox, const std::string& text)
+{
+    if (textBox->data && textBox->data->text.string && text == textBox->data->text.string)
+        return;
+    setText(textBox, text);
+}
+
+constexpr int kMerchantTextWidth = 276;
+
+void narrowMerchantDescription(game::CDialogInterf* dialog)
+{
+    const auto& api = game::CDialogInterfApi::get();
+    auto* box = api.findControl(dialog, "TXT_DESCRIPTION")
+                    ? api.findTextBox(dialog, "TXT_DESCRIPTION")
+                    : nullptr;
+    if (!box || !box->vftable || !box->vftable->getArea || !box->vftable->setArea)
+        return;
+    const auto* current = box->vftable->getArea(box);
+    if (!current || current->right - current->left <= kMerchantTextWidth)
+        return;
+
+    auto area = *current;
+    const int width = area.right - area.left;
+    area.left += (width - kMerchantTextWidth) / 2;
+    area.right = area.left + kMerchantTextWidth;
+    box->vftable->setArea(box, &area);
+    spdlog::info("[Merchant] description width {} -> {}", width, kMerchantTextWidth);
+    if (box->data && box->data->text.string && *box->data->text.string) {
+        const std::string text{box->data->text.string};
+        setText(box, "");
+        setText(box, text);
+    }
+}
+
+std::string fittedMerchantDescription(const char* text)
+{
+    return merchant_offer_text::fittedDescription(text,
+                                                  {interfaceFont("medium"),
+                                                   interfaceFont("normal"),
+                                                   interfaceFont("small")},
+                                                  kMerchantTextWidth);
+}
+
+std::string dialogText(game::CDialogInterf* dialog, const char* controlName)
+{
+    const auto& api = game::CDialogInterfApi::get();
+    if (!dialog || !api.findControl(dialog, controlName))
+        return {};
+    auto* box = api.findTextBox(dialog, controlName);
+    return box && box->data && box->data->text.string ? std::string{box->data->text.string}
+                                                      : std::string{};
+}
+
+struct MerchantOffer
+{
+    const game::CTextBoxInterf* textBox{};
+    std::string native;
+    std::string patched;
+};
+
+MerchantOffer g_merchantOffer;
+
+/**
+ * Adds the extra resources of the item the merchant is talking about to the
+ * offer sentence ("... çà 300 çîëîòûõ ìîíåò").  The item is the one named by
+ * TXT_DESCRIPTION, i.e. the item selected or held in the hand; the list
+ * selection and the right-click paper are only a fallback for layouts without
+ * a description.  When the merchant offers to buy the hero's own item, the
+ * extra resources are that item's selling price.
+ */
+void applyMerchantOffer(game::CTextBoxInterf* textBox,
+                        const char* nativeValue,
+                        game::CDialogInterf* dialog,
+                        bool descriptionBox)
+{
+    const std::string nativeText{nativeValue};
+    const auto description = descriptionBox ? nativeText
+                                            : dialogText(dialog, "TXT_DESCRIPTION");
+    std::string fullName;
+    std::string bareName;
+    const bool described = describedItemName(description, fullName, bareName);
+    const bool sale = !descriptionBox && isSaleOffer(nativeText);
+
+    std::string extra;
+    if (sale) {
+        game::Bank price{};
+        if (described && heroItemSellingPrice(g_lastMerchant, fullName, bareName, price))
+            extra = formatBankPriceWithoutGold(price);
+    } else if (described) {
+        if (const auto* item = merchantItemByName(g_lastMerchant, fullName, bareName);
+            item && item->data) {
+            extra = formatBankPriceWithoutGold(item->data->value);
+        }
+    } else if (const auto* item = selectedMerchantItem(); item && item->data) {
+        extra = formatBankPriceWithoutGold(item->data->value);
+    } else if (g_haveMerchantPopupItemId) {
+        extra = formatBankPriceWithoutGold(g_lastMerchantPopupBank);
+    }
+
+    std::string text = nativeText;
+    if (!extra.empty() && !containsPriceText(nativeText, extra)) {
+        const auto priceTemplate = getInterfaceText("X005TA0529");
+        const auto goldTemplate = getInterfaceText("X005TA0055");
+        const auto* font = interfaceFont("normal");
+        for (const auto& resources : {extra, merchant_offer_text::withoutManaWord(extra),
+                                      merchant_offer_text::shortResourceNames(extra)}) {
+            text = merchant_offer_text::offerText(nativeText, resources, priceTemplate,
+                                                  goldTemplate);
+            if (text_width::fits(font, text, kMerchantTextWidth, 1))
+                break;
+        }
+    }
+    setTextIfChanged(textBox, text);
+    if (!descriptionBox)
+        g_merchantOffer = MerchantOffer{textBox, nativeText, text};
+    spdlog::info("[Merchant] {} item='{}' extra='{}'", sale ? "sale offer" : "offer",
+                 described ? fullName : std::string{"<selection>"}, extra);
+}
+
+void refreshMerchantOffer(game::CDialogInterf* dialog)
+{
+    const auto& api = game::CDialogInterfApi::get();
+    if (!g_merchantOffer.textBox || !dialog || !api.findControl(dialog, "TXT_DDFEEDBACK"))
+        return;
+    auto* feedback = api.findTextBox(dialog, "TXT_DDFEEDBACK");
+    if (!feedback || feedback != g_merchantOffer.textBox || !feedback->data
+        || !feedback->data->text.string
+        || g_merchantOffer.patched != feedback->data->text.string) {
+        return;
+    }
+    const auto native = g_merchantOffer.native;
+    applyMerchantOffer(feedback, native.c_str(), dialog, false);
+}
+
+static void updateMerchantItemPopupImpl(game::CTextBoxInterf* textBox,
+                                        const char* nativeValue,
+                                        game::CDialogInterf* knownDialog = nullptr)
+{
+    using namespace game;
+    if (!textBox || !textBox->data || !nativeValue || !*nativeValue)
+        return;
+
+    const auto appendSnapshotDescription = [&]() {
+        if (isExitGameMessage(nativeValue))
+            return false;
+        static constexpr char ruGold[] = "\xE7\xEE\xEB\xEE\xF2\xFB\xF5";
+        static constexpr char ruItemWord[] = "\xE2\xE5\xF9\xFC"; // "âåùü"
+        if (!std::strstr(nativeValue, ruGold)
+            || !std::strpbrk(nativeValue, "0123456789")
+            || !std::strstr(nativeValue, ruItemWord))
+            return false;
+        if (auto* shop = merchantDialog(g_lastMerchant)) {
+            applyMerchantOffer(textBox, nativeValue, shop, false);
+            return true;
+        }
+        if (!g_haveMerchantPopupItemId)
+            return false;
+        const auto extraPriceText = formatBankPriceWithoutGold(g_lastMerchantPopupBank);
+        if (extraPriceText.empty())
+            return false;
+        const std::string nativeText{nativeValue};
+        if (containsPriceText(nativeText, extraPriceText))
+            return false;
+        std::string text = nativeText;
+        text += "\n";
+        text += extraPriceText;
+        static thread_local bool updatingSnapshot = false;
+        if (updatingSnapshot || !getOriginalFunctions().textBoxSetString)
+            return false;
+        updatingSnapshot = true;
+        getOriginalFunctions().textBoxSetString(textBox, text.c_str());
+        updatingSnapshot = false;
+        spdlog::info("[Merchant] snapshot description price='{}'",
+                     extraPriceText);
+        return true;
+    };
+
+    auto dialog = knownDialog ? knownDialog : parentDialog(textBox);
+    if (!dialog || !dialog->data) {
+        appendSnapshotDescription();
+        return;
+    }
+
+    const auto dialogName = std::string{dialog->data->dialogName};
+    const bool itemPopup = isMerchantItemDialogName(dialogName.c_str());
+    const bool merchantPage = dialogName == "DLG_MERCHANT";
+    const bool purchaseConfirmation = dialogName == "DLG_MESSAGE_BOX";
+    if (!itemPopup && !merchantPage && !purchaseConfirmation) {
+        appendSnapshotDescription();
+        return;
+    }
+
+    if (purchaseConfirmation) {
+        if (isExitGameMessage(nativeValue)) {
+            g_haveMerchantPopupItemId = false;
+            g_lastMerchantPopupItemId = game::emptyId;
+            g_lastMerchantPopupBank = {};
+            return;
+        }
+        static constexpr char ruSell[] = "\xEF\xF0\xEE\xE4\xE0"; // "ïðîäà"
+        const std::string nativeText{nativeValue};
+
+        if (const auto soldName = spell_price_text::normalizedName(
+                merchant_offer_text::saleConfirmationName(nativeText,
+                                                          getInterfaceText("X005TA0103")));
+            !soldName.empty()) {
+            game::Bank price{};
+            if (!heroItemSellingPrice(g_lastMerchant, soldName,
+                                      merchant_offer_text::withoutCategory(soldName), price))
+                return;
+            const auto extra = formatBankPriceWithoutGold(price);
+            const auto text = merchant_offer_text::withResourcesAfterGold(nativeText, extra);
+            if (text == nativeText)
+                return;
+            static thread_local bool updatingSale = false;
+            if (updatingSale || !getOriginalFunctions().textBoxSetString)
+                return;
+            updatingSale = true;
+            getOriginalFunctions().textBoxSetString(textBox, text.c_str());
+            updatingSale = false;
+            spdlog::info("[Merchant] sale confirmation item='{}' extra='{}'", soldName, extra);
+            return;
+        }
+
+        const auto named = parenthesizedItemName(nativeText);
+        if (named.empty() || !std::strpbrk(nativeValue, "0123456789")
+            || nativeText.find(ruSell) != std::string::npos) {
+            return;
+        }
+        const auto bareName = merchant_offer_text::withoutCategory(named);
+        game::Bank purchaseBank{};
+        bool identified = false;
+        if (const auto* item = merchantItemByName(g_lastMerchant, named, bareName);
+            item && item->data) {
+            purchaseBank = item->data->value;
+            identified = true;
+        } else if (g_haveMerchantPopupItemId) {
+            const auto popupName = itemDisplayName(
+                findGlobalMerchantItem(g_lastMerchantPopupItemId));
+            if (!popupName.empty() && (popupName == named || popupName == bareName)) {
+                purchaseBank = g_lastMerchantPopupBank;
+                identified = true;
+            }
+        }
+        if (!identified) {
+            spdlog::info("[Merchant] confirmation item '{}' is not one of the shop's goods", named);
+            return;
+        }
+        const auto extraPriceText = formatBankPriceWithoutGold(purchaseBank);
+        if (extraPriceText.empty() || containsPriceText(nativeText, extraPriceText))
+            return;
+        const auto text = merchant_offer_text::confirmationText(nativeText, extraPriceText,
+                                                                getInterfaceText("X005TA0055"));
+        static thread_local bool updatingConfirmation = false;
+        if (updatingConfirmation || !getOriginalFunctions().textBoxSetString)
+            return;
+        updatingConfirmation = true;
+        getOriginalFunctions().textBoxSetString(textBox, text.c_str());
+        updatingConfirmation = false;
+        spdlog::info("[Merchant] confirmation extra='{}'", extraPriceText);
+        g_haveMerchantPopupItemId = false;
+        g_lastMerchantPopupItemId = game::emptyId;
+        return;
+    }
+
+    const auto& api = CDialogInterfApi::get();
+    const auto isTextBox = [&api, dialog, textBox](const char* name) {
+        return api.findControl(dialog, name) && api.findTextBox(dialog, name) == textBox;
+    };
+
+    if (merchantPage) {
+        static constexpr char ruGold[] = "\xE7\xEE\xEB\xEE\xF2\xFB\xF5";
+        narrowMerchantDescription(dialog);
+        const bool descriptionBox = isTextBox("TXT_DESCRIPTION");
+        if (std::strstr(nativeValue, ruGold)
+            && std::strpbrk(nativeValue, "0123456789")) {
+            applyMerchantOffer(textBox, nativeValue, dialog, descriptionBox);
+            return;
+        }
+
+        if (descriptionBox) {
+            setTextIfChanged(textBox, fittedMerchantDescription(nativeValue));
+            refreshMerchantOffer(dialog);
+        }
+
+        return;
+    }
+
+    if (dialogName == "DLG_R_C_ITEM") {
+        if (isTextBox("TXT_PRICE") && *nativeValue && api.findControl(dialog, "TXT_SPELL_INFO")) {
+            const auto description = dialogText(dialog, "TXT_SPELL_INFO");
+            if (!description.empty()) {
+                if (description.find(nativeValue) == std::string::npos) {
+                    setTextIfChanged(api.findTextBox(dialog, "TXT_SPELL_INFO"),
+                                     description + "\\n" + nativeValue);
+                }
+                setTextIfChanged(textBox, "");
+            }
+        }
+        return;
+    }
+
+    const bool itemInfo = isTextBox("TXT_INFO")
+                          || isTextBox("TXT_ITEM_INFO")
+                          || isTextBox("TXT_SPELL_INFO")
+                          || isTextBox("TXT_ITEM")
+                          || isTextBox("TXT_DESCRIPTION")
+                          || isTextBox("TXT_ITEM_DESCRIPTION");
+    const bool price = isTextBox("TXT_PRICE") || isTextBox("TXT_COST");
+    if (!itemInfo && !price)
+        return;
+
+    game::Bank itemBank{};
+    const auto* item = selectedMerchantItem();
+    if (item && item->data) {
+        itemBank = item->data->value;
+    } else if (g_haveMerchantPopupItemId) {
+        itemBank = g_lastMerchantPopupBank;
+    } else {
+        return;
+    }
+    const auto fullPriceText = formatBankPrice(itemBank);
+    const auto extraPriceText = formatBankPriceWithoutGold(itemBank);
+    if (fullPriceText.empty())
+        return;
+    const std::string nativeText{nativeValue};
+
+    std::string text;
+    if (itemInfo) {
+        const bool hasNativeGold = nativeText.find("\xE7\xEE\xEB\xEE\xF2\xFB\xF5")
+                                   != std::string::npos
+                                   || nativeText.find("Price:") != std::string::npos
+                                   || nativeText.find("\xD6\xE5\xED\xE0:")
+                                          != std::string::npos;
+        const auto& generatedText = hasNativeGold ? extraPriceText : fullPriceText;
+        if (containsPriceText(nativeText, generatedText))
+            return;
+        text = nativeText;
+        text += "\n";
+        text += generatedText;
+    } else if (price) {
+        text = nativeText;
+        if (!containsPriceText(text, extraPriceText)) {
+            text += "\n";
+            text += extraPriceText;
+        } else {
+            return;
+        }
+    } else {
+        text = nativeText;
+        const auto marker = text.find("\n\nCost:");
+        if (marker != std::string::npos)
+            text.erase(marker);
+        text += "\n\nCost:\n";
+        text += fullPriceText;
+    }
+
+    static thread_local bool updating = false;
+    if (updating || !getOriginalFunctions().textBoxSetString)
+        return;
+    updating = true;
+    getOriginalFunctions().textBoxSetString(textBox, text.c_str());
+    updating = false;
+    spdlog::info("[Merchant] item popup full price dialog={} native='{}' bank='{}'", dialogName,
+                 nativeText, fullPriceText);
+}
+
+} // namespace
+
+static void updateMerchantDescriptionFromTextBoxImpl(game::CTextBoxInterf* textBox,
+                                                     const char* nativeValue)
+{
+    if (!textBox || !nativeValue)
+        return;
+
+    updateMerchantItemPopupImpl(textBox, nativeValue);
+}
+
+void updateMerchantDescriptionFromTextBox(game::CTextBoxInterf* textBox,
+                                           const char* nativeValue)
+{
+    __try {
+        updateMerchantDescriptionFromTextBoxImpl(textBox, nativeValue);
+    } __except (1) {
+        spdlog::debug("[Merchant] description price refresh skipped after invalid UI state");
+    }
+}
+
+namespace {
+
+void refreshMerchantItemPopupImpl(game::CDialogInterf* dialog)
+{
+    using namespace game;
+    if (!dialog || !dialog->data)
+        return;
+    const std::string dialogName{dialog->data->dialogName};
+    if (!isMerchantItemDialogName(dialog->data->dialogName)
+        && std::strcmp(dialog->data->dialogName, "DLG_MERCHANT") != 0)
+        return;
+
+    const auto& api = CDialogInterfApi::get();
+    for (const auto* name : {"TXT_PRICE", "TXT_COST", "TXT_GOLD", "TXT_INFO",
+                             "TXT_ITEM_INFO", "TXT_SPELL_INFO", "TXT_ITEM",
+                             "TXT_DESCRIPTION", "TXT_ITEM_DESCRIPTION"}) {
+        if (!api.findControl(dialog, name))
+            continue;
+        auto* textBox = api.findTextBox(dialog, name);
+        if (!textBox || !textBox->data || !textBox->data->text.string)
+            continue;
+        updateMerchantItemPopupImpl(textBox, textBox->data->text.string, dialog);
+    }
+}
+
+} // namespace
+
+void refreshMerchantItemPopup(game::CDialogInterf* dialog)
+{
+    __try {
+        refreshMerchantItemPopupImpl(dialog);
+    } __except (1) {
+        spdlog::debug("[Merchant] popup refresh skipped after invalid UI state");
+    }
+}
+
+void rememberMerchantPopupItemFromEncParam(const game::CEncParamBase* encParam)
+{
+    using namespace game;
+    g_haveMerchantPopupItemId = false;
+    g_lastMerchantPopupItemId = emptyId;
+    __try {
+        if (!encParam || !encParam->data)
+            return;
+        auto vftable = *reinterpret_cast<void***>(const_cast<CEncParamBase*>(encParam));
+        if (!vftable || !vftable[2] || !vftable[3])
+            return;
+        using HasObjectId = bool(__thiscall*)(const CEncParamBase*);
+        using GetObjectId = const CMidgardID*(__thiscall*)(const CEncParamBase*);
+        if (!reinterpret_cast<HasObjectId>(vftable[2])(encParam))
+            return;
+        const auto* itemId = reinterpret_cast<GetObjectId>(vftable[3])(encParam);
+        if (!itemId || CMidgardIDApi::get().getType(itemId) != IdType::ItemGlobal)
+            return;
+        g_lastMerchantPopupItemId = *itemId;
+        g_haveMerchantPopupItemId = true;
+        spdlog::info("[Merchant] popup item id={}", itemId->value);
+        if (const auto* item = findGlobalMerchantItem(*itemId); item && item->data) {
+            const auto& bank = item->data->value;
+            g_lastMerchantPopupBank = bank;
+            spdlog::info("[Merchant] popup bank gold={} infernal={} life={} death={} runic={} grove={}",
+                         bank.gold, bank.infernalMana, bank.lifeMana, bank.deathMana,
+                         bank.runicMana, bank.groveMana);
+        }
+    } __except (1) {
+        g_haveMerchantPopupItemId = false;
+        g_lastMerchantPopupItemId = emptyId;
+    }
+}
 
     // Global cooldown value for city-to-capital transfers.
     // -1 = feature disabled
@@ -209,7 +1002,6 @@ namespace hooks {
 
         return currentTurn >= nextAllowedTurn;
     }
-
 
 using ItemFilter = std::function<bool(game::IMidgardObjectMap* objectMap,
                                       const game::CMidgardID* itemId)>;
@@ -382,8 +1174,6 @@ CAT_MATCHER(isTravel, travelItem)
 CAT_MATCHER(isSpecial, special)
 #undef CAT_MATCHER
 
-
-
 static std::string toLower(std::string s)
 {
     std::transform(s.begin(), s.end(), s.begin(), ::tolower);
@@ -508,7 +1298,6 @@ static void transferItems(const std::vector<game::CMidgardID>& items,
                           const char* srcObjectName)
 {
     using namespace game;
-
 
     auto objectMap = CPhaseApi::get().getDataCache(&phaseGame->phase);
     const auto& exchangeItem = VisitorApi::get().exchangeItem;
@@ -1148,7 +1937,6 @@ SORT_MATCHER(sortPickup, R_PotionRevivePotionHeal, game::CPickUpDropInterf, sort
 
 // clang-format on
 
-
 static void setupCitySortButtons(const game::CCityStackInterfApi::Api& api,
                                  const game::CButtonInterfApi::Api& btn,
                                  const game::CDialogInterfApi::Api& dlg,
@@ -1411,7 +2199,6 @@ static void setupCityStackButtons(game::CCityStackInterf* thisptr, game::CDialog
                 return;
             }
 
-
             if (objectMap) {
                 auto obj = objectMap->vftable
                                ->findScenarioObjectById(objectMap, &thisptr->data->fortificationId);
@@ -1444,6 +2231,8 @@ game::CCityStackInterf* __fastcall cityStackInterfCtorHooked(game::CCityStackInt
     using namespace game;
 
     getOriginalFunctions().cityStackInterfCtor(thisptr, taskOpenInterf, phaseGame, cityId);
+    rememberPricePhase(phaseGame);
+    rememberCityUpgradeCost(phaseGame, cityId);
 
     auto dialog = CDragAndDropInterfApi::get().getDialog(&thisptr->dragDropInterf);
     setupCityStackButtons(thisptr, dialog);
@@ -1749,6 +2538,7 @@ game::CExchangeInterf* __fastcall exchangeInterfCtorHooked(game::CExchangeInterf
 
     getOriginalFunctions().exchangeInterfCtor(thisptr, taskOpenInterf, phaseGame, stackLeftSide,
                                               stackRightSide);
+    rememberPricePhase(phaseGame);
 
     auto dialog = CDragAndDropInterfApi::get().getDialog(&thisptr->dragDropInterf);
     setupExchangeButtons(thisptr, dialog);
@@ -1766,6 +2556,7 @@ game::CPickUpDropInterf* __fastcall pickupDropInterfCtorHooked(game::CPickUpDrop
     using namespace game;
 
     getOriginalFunctions().pickupDropInterfCtor(thisptr, taskOpenInterf, phaseGame, stackId, bagId);
+    rememberPricePhase(phaseGame);
     auto dialog = CDragAndDropInterfApi::get().getDialog(&thisptr->dragDropInterf);
     setupPickupButtons(thisptr, dialog);
 
@@ -1862,7 +2653,7 @@ game::CMidMsgBoxButtonHandlerVftable sellValuablesMsgBoxHandlerVftable{
     (game::CMidMsgBoxButtonHandlerVftable::Destructor)sellItemsMsgBoxHandlerDtor,
     (game::CMidMsgBoxButtonHandlerVftable::Handler)sellValuablesMsgBoxHandlerFunction};
 
-/** Handles the â€œSell all itemsâ€ confirmation box. */
+/** Handles the “Sell all items” confirmation box. */
 void __fastcall sellAllItemsMsgBoxHandlerFunction(SellItemsMsgBoxHandler* thisptr,
                                                   int /*%edx*/,
                                                   game::CMidgardMsgBox* msgBox,
@@ -1889,54 +2680,9 @@ void __fastcall sellAllItemsMsgBoxHandlerFunction(SellItemsMsgBoxHandler* thispt
         msgBox->vftable->destructor(msgBox, 1);
 }
 
-
 game::CMidMsgBoxButtonHandlerVftable sellAllItemsMsgBoxHandlerVftable{
     (game::CMidMsgBoxButtonHandlerVftable::Destructor)sellItemsMsgBoxHandlerDtor,
     (game::CMidMsgBoxButtonHandlerVftable::Handler)sellAllItemsMsgBoxHandlerFunction};
-
-static std::string bankToPriceMessage(const game::Bank& bank)
-{
-    using namespace game;
-
-    std::string priceText;
-    if (bank.gold) {
-        auto text = getInterfaceText("X005TA0055");
-        replace(text, "%QTY%", fmt::format("{:d}", bank.gold));
-        priceText.append(text + '\n');
-    }
-
-    if (bank.runicMana) {
-        auto text = getInterfaceText("X005TA0056");
-        replace(text, "%QTY%", fmt::format("{:d}", bank.runicMana));
-        priceText.append(text + '\n');
-    }
-
-    if (bank.deathMana) {
-        auto text = getInterfaceText("X005TA0057");
-        replace(text, "%QTY%", fmt::format("{:d}", bank.deathMana));
-        priceText.append(text + '\n');
-    }
-
-    if (bank.lifeMana) {
-        auto text = getInterfaceText("X005TA0058");
-        replace(text, "%QTY%", fmt::format("{:d}", bank.lifeMana));
-        priceText.append(text + '\n');
-    }
-
-    if (bank.infernalMana) {
-        auto text = getInterfaceText("X005TA0059");
-        replace(text, "%QTY%", fmt::format("{:d}", bank.infernalMana));
-        priceText.append(text + '\n');
-    }
-
-    if (bank.groveMana) {
-        auto text = getInterfaceText("X160TA0001");
-        replace(text, "%QTY%", fmt::format("{:d}", bank.groveMana));
-        priceText.append(text + '\n');
-    }
-
-    return priceText;
-}
 
 /** Computes total selling price for all items matching filter. */
 static game::Bank computeItemsSellPrice(game::IMidgardObjectMap* objectMap,
@@ -1981,7 +2727,7 @@ static game::Bank computeItemsSellPrice(game::IMidgardObjectMap* objectMap,
     return sellPrice;
 }
 
-/** Merchant: â€œSell all valuablesâ€ button callback. */
+/** Merchant: “Sell all valuables” button callback. */
 void __fastcall merchantSellValuables(game::CSiteMerchantInterf* thisptr, int /*%edx*/)
 {
     using namespace game;
@@ -1995,7 +2741,7 @@ void __fastcall merchantSellValuables(game::CSiteMerchantInterf* thisptr, int /*
 
     // ---- Instant sell (Alt or Ctrl+Alt) ----
     if (instantSell) {
-        spdlog::info("[Merchant] ALT pressed â€” instant sell of ALL valuables");
+        spdlog::info("[Merchant] ALT pressed — instant sell of ALL valuables");
         sellItemsToMerchant(phaseGame, &thisptr->data->merchantId, stackId, isValuable);
         return;
     }
@@ -2005,7 +2751,7 @@ void __fastcall merchantSellValuables(game::CSiteMerchantInterf* thisptr, int /*
     if (BankApi::get().isZero(&sellPrice))
         return;
 
-    const auto priceText = bankToPriceMessage(sellPrice);
+    const auto priceText = formatBankPrice(sellPrice);
     std::string message;
 
     message = getInterfaceText(textIds().interf.sellAllValuables.c_str());
@@ -2024,10 +2770,7 @@ void __fastcall merchantSellValuables(game::CSiteMerchantInterf* thisptr, int /*
     hooks::showMessageBox(message, handler, true);
 }
 
-
-
-
-/** Merchant: â€œSell all itemsâ€ button callback. */
+/** Merchant: “Sell all items” button callback. */
 void __fastcall merchantSellAll(game::CSiteMerchantInterf* thisptr, int /*%edx*/)
 {
     using namespace game;
@@ -2042,7 +2785,7 @@ void __fastcall merchantSellAll(game::CSiteMerchantInterf* thisptr, int /*%edx*/
 
     // ---- Instant sell (Alt or Ctrl+Alt) ----
     if (instantSell) {
-        spdlog::info("[Merchant] ALT pressed â€” instant sell of ALL items (including equipped)");
+        spdlog::info("[Merchant] ALT pressed — instant sell of ALL items (including equipped)");
         sellItemsToMerchant(phaseGame, &thisptr->data->merchantId, stackId, std::nullopt, true);
         return;
     }
@@ -2052,7 +2795,7 @@ void __fastcall merchantSellAll(game::CSiteMerchantInterf* thisptr, int /*%edx*/
     if (BankApi::get().isZero(&sellPrice))
         return;
 
-    const auto priceText = bankToPriceMessage(sellPrice);
+    const auto priceText = formatBankPrice(sellPrice);
     std::string message;
 
     if (includeEquipped) {
@@ -2082,8 +2825,6 @@ void __fastcall merchantSellAll(game::CSiteMerchantInterf* thisptr, int /*%edx*/
     hooks::showMessageBox(message, handler, true);
 }
 
-
-
 /** Hook merchant interface constructor and assign buttons. */
 game::CSiteMerchantInterf* __fastcall siteMerchantInterfCtorHooked(
     game::CSiteMerchantInterf* thisptr,
@@ -2097,11 +2838,13 @@ game::CSiteMerchantInterf* __fastcall siteMerchantInterfCtorHooked(
 
     getOriginalFunctions().siteMerchantInterfCtor(thisptr, taskOpenInterf, phaseGame, stackId,
                                                   merchantId);
+    rememberPricePhase(phaseGame);
 
     const auto& button = CButtonInterfApi::get();
     const auto freeFunctor = SmartPointerApi::get().createOrFreeNoDtor;
     const char dialogName[] = "DLG_MERCHANT";
     auto dialog = CDragAndDropInterfApi::get().getDialog(&thisptr->dragDropInterf);
+    rememberMerchant(thisptr);
 
     using ButtonCallback = CSiteMerchantInterfApi::Api::ButtonCallback;
     ButtonCallback callback{};
@@ -2123,6 +2866,8 @@ game::CSiteMerchantInterf* __fastcall siteMerchantInterfCtorHooked(
         button.assignFunctor(dialog, "BTN_SELL_ALL", dialogName, &functor, 0);
         freeFunctor(&functor, nullptr);
     }
+
+    refreshMerchantItemPopup(dialog);
 
     return thisptr;
 }
