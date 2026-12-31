@@ -284,6 +284,7 @@ call ..\buildDetours.bat ..\Detours
     <ClCompile Include="src\buildingbranch.cpp" />
     <ClCompile Include="src\buildstructinterf.cpp" />
     <ClCompile Include="src\buildstructinterfhooks.cpp" />
+    <ClCompile Include="src\extrabuildingpages.cpp" />
     <ClCompile Include="src\buildingcat.cpp" />
     <ClCompile Include="src\buildingtype.cpp" />
     <ClCompile Include="src\chatinterf.cpp" />
@@ -1519,6 +1520,7 @@ call ..\buildDetours.bat ..\Detours
     <ClInclude Include="include\usunitextension.h" />
     <ClInclude Include="include\usunitimpl.h" />
     <ClInclude Include="include\utils.h" />
+    <ClInclude Include="include\extrabuildingpages.h" />
     <ClInclude Include="include\upgradeportraitlayout.h" />
     <ClInclude Include="include\version.h" />
     <ClInclude Include="include\viewexportedleaderinterf.h" />

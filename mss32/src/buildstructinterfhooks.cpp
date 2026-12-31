@@ -4,6 +4,7 @@
 #include "buildstructinterf.h"
 #include "buildingtype.h"
 #include "dialoginterf.h"
+#include "extrabuildingpages.h"
 #include "formattedtext.h"
 #include "game.h"
 #include "globaldata.h"
@@ -740,6 +741,7 @@ void __fastcall buildStructInterfUpdateBuildingInfoHooked(game::CBuildStructInte
     }
 
     installBuildStructMouseHandler(thisptr);
+    extraBuildingPages::update(thisptr);
 
     auto unitInfo = game::CDialogInterfApi::get().findTextBox(thisptr->dialog, "TXT_UNIT_INFO");
     if (unitInfo && userSettings().hideBuildingPopup) {

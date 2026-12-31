@@ -82,6 +82,9 @@
     <ClCompile Include="src\buildstructinterf.cpp">
       <Filter>game</Filter>
     </ClCompile>
+    <ClCompile Include="src\extrabuildingpages.cpp">
+      <Filter>hooks</Filter>
+    </ClCompile>
     <ClCompile Include="src\buildstructinterfhooks.cpp">
       <Filter>hooks</Filter>
     </ClCompile>
@@ -4104,5 +4107,8 @@
   </ItemGroup>
   <ItemGroup>
     <Natvis Include="midgardid.natvis" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="include\extrabuildingpages.h" />
   </ItemGroup>
 </Project>

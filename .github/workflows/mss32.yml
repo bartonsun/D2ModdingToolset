@@ -8,14 +8,22 @@ on:
     paths:
       - "mss32/**"
       - ".github/workflows/mss32.yml"
+      - "tests/extrabuildingpages_test.cpp"
+      - "tests/run-extrabuildingpages-test.cmd"
   workflow_dispatch:
+    inputs:
+      configuration:
+        type: choice
+        description: Win32 build configuration
+        options: [Debug, Release]
+        default: Debug
 
 permissions:
   contents: read
   actions: read # to download the deps-libs artifact
 
 concurrency:
-  group: mss32-${{ github.ref }}
+  group: mss32-${{ github.ref }}-${{ inputs.configuration || 'Debug' }}
   cancel-in-progress: true
 
 jobs:
@@ -36,7 +44,7 @@ jobs:
           [ "$n" -ge 7 ] || { echo "::error::expected >=7 submodules, found $n"; exit 1; }
 
   build:
-    name: Build mss32.dll (MSVC x86)
+    name: Build mss32.dll (MSVC x86, ${{ inputs.configuration || 'Debug' }})
     needs: prepare
     runs-on: windows-2025-vs2026
     defaults:
@@ -57,7 +65,15 @@ jobs:
           gh run download $rid -n deps-libs -D mss32/Lib
           Get-ChildItem mss32/Lib
 
+      - name: Test extra building pages
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          & .\tests\run-extrabuildingpages-test.cmd "$vs\VC\Auxiliary\Build\vcvarsall.bat" "$env:RUNNER_TEMP"
+          exit $LASTEXITCODE
+
       - name: Build mss32.dll
+        env:
+          MSS_CONFIGURATION: ${{ inputs.configuration || 'Debug' }}
         run: |
           # Load the MSVC x86 env natively (vswhere + Enter-VsDevShell, no third-party action).
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
@@ -71,7 +87,7 @@ jobs:
 
           # Speed comes from the PCH + /Z7 + per-file parallel tasks (set in mss32.vcxproj).
           msbuild mss32\mss32.vcxproj `
-            /t:Build /p:Configuration=Debug /p:Platform=Win32 /p:PlatformToolset=v143 `
+            /t:Build /p:Configuration=$env:MSS_CONFIGURATION /p:Platform=Win32 /p:PlatformToolset=v143 `
             /p:SolutionDir=$env:GITHUB_WORKSPACE\mss32\ `
             /p:MultiProcessorCompilation=false /p:UseMultiToolTask=true `
             /p:EnforceProcessCountAcrossBuilds=true /p:MinimalRebuild=false `
@@ -95,7 +111,7 @@ jobs:
         with:
           name: mss32.dll
           path: out/mss32.dll
-          if-no-files-found: warn
+          if-no-files-found: error
           archive: false
 
       - name: Upload mss32.pdb
