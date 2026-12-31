@@ -2,157 +2,103 @@
 #define EXTRABUILDINGPAGES_H
 
 #include <algorithm>
-#include <charconv>
-#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <utility>
-#include <vector>
 
 namespace game {
 struct CBuildStructInterf;
+struct CBuildingBranch;
+struct CAutoDialog;
 }
 
 namespace hooks::extraBuildingPages {
 
 void update(game::CBuildStructInterf* owner);
+void registerDialogs(game::CAutoDialog* dialogs);
+using CreateName = char*(__thiscall*)(game::CBuildingBranch*);
+extern CreateName originalName;
+char* __fastcall createName(game::CBuildingBranch* branch, int);
 
-// Remember only the native selection displaced by our buttons. Navigating the
-// original tree must always take precedence over restoring a previous choice.
-class Selection
-{
-public:
-    void observe(int current)
-    {
-        if (current != selected) {
-            previous.reset();
-        }
-    }
-
-    void choose(int current, int next)
-    {
-        observe(current);
-        if (!previous) {
-            previous = current;
-        }
-        selected = next;
-    }
-
-    std::optional<int> close(int current)
-    {
-        observe(current);
-        return std::exchange(previous, std::nullopt);
-    }
-
-private:
-    int selected{};
-    std::optional<int> previous;
-};
-
-struct Control
-{
-    int page;
-    int index; // Zero denotes the page button.
-};
-
-struct Building
-{
-    int index; // Hexadecimal type index used by IMG_* and TXT_*.
-    int id;    // Full building ID.
-};
-
-struct Entry
-{
-    std::string name;
-    int index;
-    int id;
-};
-
-struct Page
+// These numbers are loader keys only. The game's native branch vector always has five entries.
+struct PageSpec
 {
     int number;
-    std::string button;
-    std::vector<Entry> entries;
+    const char* category;
+    const char* button;
+    const char* caption;
+    const char* label;
+    const char* selected;
 };
 
-inline std::optional<Control> parseControl(std::string_view name)
+inline constexpr PageSpec specs[] = {
+    {6, "L_MSS_PAGE6", "BTN_MSS_PAGE6", "TXT_MSS_PAGE6", "VI", "[VI]"},
+    {7, "L_MSS_PAGE7", "BTN_MSS_PAGE7", "TXT_MSS_PAGE7", "VII", "[VII]"},
+    {8, "L_MSS_PAGE8", "BTN_MSS_PAGE8", "TXT_MSS_PAGE8", "VIII", "[VIII]"},
+    {9, "L_MSS_PAGE9", "BTN_MSS_PAGE9", "TXT_MSS_PAGE9", "IX", "[IX]"},
+};
+
+inline constexpr const PageSpec* pageSpec(int number)
 {
-    constexpr std::string_view prefix = "BTN_MSS_";
-    if (name.substr(0, prefix.size()) != prefix) {
-        return std::nullopt;
+    for (const auto& spec : specs) {
+        if (number == spec.number) {
+            return &spec;
+        }
     }
-
-    name.remove_prefix(prefix.size());
-    if (name == "PAGE6" || name == "PAGE7") {
-        return Control{name.back() - '0', 0};
-    }
-
-    if (name.size() < 3 || name.size() > 6 || (name[0] != '6' && name[0] != '7') || name[1] != '_') {
-        return std::nullopt;
-    }
-
-    int index{};
-    const auto end = name.data() + name.size();
-    const auto result = std::from_chars(name.data() + 2, end, index, 16);
-    if (result.ec != std::errc{} || result.ptr != end || index <= 0) {
-        return std::nullopt;
-    }
-
-    return Control{name[0] - '0', index};
+    return nullptr;
 }
 
-// Supply BUTTON names from the dialog and only buildings allowed by the current lord.
-inline std::vector<Page> selectPages(const std::vector<std::string>& buttons,
-                                     const std::vector<Building>& buildings)
+struct UpgradeSlot
 {
-    // Distinct full IDs can share the same suffix. Repeated grants of one ID are harmless.
-    std::map<int, std::optional<int>> ids;
-    for (const auto& building : buildings) {
-        auto [it, inserted] = ids.emplace(building.index, building.id);
-        if (!inserted && it->second != building.id) {
-            it->second.reset();
-        }
+    int page; // Resolved from L_MSS_PAGE*, never the numeric LBuild ID.
+    int id;
+    int branch;
+    int level;
+};
+
+// Leave other pages and native categories to the original comparator. Distinct
+// choices compete for a slot, while consecutive levels can coexist in a save.
+inline std::optional<bool> pageBuildingConflict(const UpgradeSlot& a, const UpgradeSlot& b)
+{
+    if (a.page != b.page || !pageSpec(a.page)) {
+        return std::nullopt;
     }
+    return a.id != b.id && a.branch == b.branch && a.level == b.level;
+}
 
-    std::vector<Page> pages;
-    for (const int number : {6, 7}) {
-        Page page{number, {}, {}};
-        std::map<int, int> counts;
-        for (const auto& name : buttons) {
-            const auto control = parseControl(name);
-            if (!control || control->page != number) {
-                continue;
-            }
+// AutoDialog keys are fixed-size buffers, not necessarily NUL-terminated.
+template <std::size_t N>
+std::string_view dialogId(const char (&name)[N])
+{
+    return {name, static_cast<std::size_t>(std::find(name, name + N, '\0') - name)};
+}
 
-            const int index = control->index;
-            ++counts[index];
-            if (!index) {
-                page.button = name;
-                continue;
-            }
+// Client RaceId order. Neutral has no construction tree.
+inline constexpr std::string_view raceCodes = "HUEM-F";
 
-            const auto it = ids.find(index);
-            if (it != ids.end() && it->second) {
-                page.entries.push_back({name, index, *it->second});
-            }
-        }
+inline bool isTreeDialog(std::string_view name)
+{
+    return name.size() == 11 && name.substr(0, 4) == "DLG_"
+        && name[4] != '-' && raceCodes.find(name[4]) != std::string_view::npos
+        && name.substr(5, 5) == "_PAGE" && pageSpec(name.back() - '0');
+}
 
-        if (counts[0] != 1) {
-            continue;
-        }
-
-        // Preserve dialog order while dropping every alias of a duplicated index on this page.
-        auto& entries = page.entries;
-        entries.erase(std::remove_if(entries.begin(), entries.end(),
-                                     [&](const Entry& entry) { return counts[entry.index] != 1; }),
-                      entries.end());
-        if (!entries.empty()) {
-            pages.push_back(std::move(page));
-        }
+inline std::string treeName(int race, int page)
+{
+    if (!pageSpec(page) || static_cast<std::size_t>(race) >= raceCodes.size()
+        || raceCodes[race] == '-') {
+        return {};
     }
-    return pages;
+    return std::string("DLG_") + raceCodes[race] + "_PAGE" + char('0' + page);
+}
+
+inline bool treeAvailable(int race,
+                          int page,
+                          const std::set<int>& grants,
+                          const std::set<std::string>& dialogs)
+{
+    return grants.count(page) && dialogs.count(treeName(race, page));
 }
 
 } // namespace hooks::extraBuildingPages

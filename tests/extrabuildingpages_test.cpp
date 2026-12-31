@@ -2,100 +2,87 @@
 #include <cassert>
 #include <iostream>
 
-using hooks::extraBuildingPages::Building;
-using hooks::extraBuildingPages::parseControl;
-using hooks::extraBuildingPages::selectPages;
-
-void checkNames()
+void checkFourTrees()
 {
-    const auto selector = parseControl("BTN_MSS_PAGE6");
-    assert(selector && selector->page == 6 && selector->index == 0);
-    const auto building = parseControl("BTN_MSS_7_1aF0");
-    assert(building && building->page == 7 && building->index == 0x1af0);
-    assert(parseControl("BTN_MSS_6_10")->index == 0x10);
-    assert(parseControl("BTN_MSS_6_FFFF")->index == 0xffff);
-    assert(parseControl("BTN_MSS_7_1")->index == 1);
-
-    for (const char* invalid : {"", "BTN_BUILD", "BTN_CLOSE", "TOG_SPECIAL", "RAD_BUILDING_TYPE",
-                               "IMG_1", "TXT_1", "BTN_MSS_PAGE5", "BTN_MSS_PAGE07", "BTN_MSS_PAGE7_",
-                               "BTN_MSS_8_A", "btn_mss_6_A", "BTN_MSS_6_", "BTN_MSS_6_0",
-                               "BTN_MSS_7_0000", "BTN_MSS_7_00001", "BTN_MSS_6_0xA", "BTN_MSS_6_-1",
-                               "BTN_MSS_7_+1", "BTN_MSS_6_ 1", "BTN_MSS_7_A ", "BTN_MSS_7_AX"}) {
-        assert(!parseControl(invalid));
+    using namespace hooks::extraBuildingPages;
+    assert(!pageSpec(5) && !pageSpec(10));
+    for (int n = 6; n <= 9; ++n) {
+        const auto spec = pageSpec(n);
+        const auto suffix = "PAGE" + std::to_string(n);
+        assert(spec && spec->button == "BTN_MSS_" + suffix);
+        assert(spec->category == "L_MSS_" + suffix && spec->caption == "TXT_MSS_" + suffix);
+        assert(spec->selected == std::string("[") + spec->label + "]");
+        for (const int race : {0, 1, 2, 3, 5}) {
+            const auto dialog = treeName(race, n);
+            assert(isTreeDialog(dialog) && dialog.substr(6) == suffix);
+        }
     }
+    for (const char* invalid : {"DLG_X_PAGE9", "DLG_H_PAGE5", "DLG_H_PAGE10", "DLG_H_PAGE09",
+                                "DLG_H_PAGE8_", "DLG_H_FIGHTER", "DLG_E_PAGEX", "DLG_H_PAGE"}) {
+        assert(!isTreeDialog(invalid));
+    }
+    assert(treeName(0, 8) == "DLG_H_PAGE8" && treeName(0, 9) == "DLG_H_PAGE9");
+    assert(std::string_view(pageSpec(8)->label) == "VIII");
+    assert(std::string_view(pageSpec(9)->label) == "IX");
+    assert(!isTreeDialog("DLG_-_PAGE6"));
+    char fullKey[48];
+    std::fill_n(fullKey, sizeof(fullKey), 'A');
+    assert(dialogId(fullKey).size() == sizeof(fullKey));
+    assert(dialogId("DLG_H_PAGE9\0suffix") == "DLG_H_PAGE9");
+
+    // A missing lower page, a different race or a change of lord cannot grant a tree.
+    const std::set<std::string> dialogs{"DLG_H_PAGE7", "DLG_H_PAGE9", "DLG_F_PAGE6"};
+    assert(treeAvailable(0, 9, {9}, {"DLG_H_PAGE9"}));
+    assert(treeAvailable(0, 7, {7, 9}, dialogs));
+    assert(!treeAvailable(0, 7, {9}, dialogs));
+    assert(!treeAvailable(0, 6, {6}, dialogs));
+    assert(!treeAvailable(0, 8, {8}, dialogs));
+    assert(!treeAvailable(5, 9, {9}, dialogs));
+    assert(!treeAvailable(0, 9, {}, dialogs));
+    assert(!treeAvailable(0, 9, {9}, {}));
 }
 
-void checkLordAccess()
+void checkPageConflicts()
 {
-    const std::vector<std::string> buttons{
-        "BTN_BUILD", "BTN_MSS_PAGE7", "BTN_MSS_7_1", "BTN_MSS_6_1AF0", "BTN_MSS_6_1",
-        "BTN_MSS_6_10", "BTN_MSS_PAGE6", "BTN_CLOSE"};
-    assert(selectPages(buttons, {}).empty());
-    assert(selectPages({"BTN_MSS_6_1"}, {{1, 101}}).empty());
-    assert(selectPages({"BTN_MSS_PAGE7", "BTN_MSS_6_1"}, {{1, 101}}).empty());
-
-    const auto pages = selectPages(buttons, {{1, 101}, {1, 101}, {0x1af0, 102}});
-    assert(pages.size() == 2);
-    assert(pages[0].number == 6 && pages[0].button == "BTN_MSS_PAGE6");
-    assert(pages[1].number == 7 && pages[1].button == "BTN_MSS_PAGE7");
-    const auto& entries = pages[0].entries;
-    assert(entries.size() == 2);
-    assert(entries[0].name == "BTN_MSS_6_1AF0" && entries[0].index == 0x1af0 && entries[0].id == 102);
-    assert(entries[1].name == "BTN_MSS_6_1" && entries[1].id == 101);
-    assert(pages[1].entries.size() == 1 && pages[1].entries[0].id == 101);
-
-    const auto anotherLord = selectPages(buttons, {{0x10, 103}});
-    assert(anotherLord.size() == 1 && anotherLord[0].number == 6);
-    assert(anotherLord[0].entries.size() == 1 && anotherLord[0].entries[0].id == 103);
-}
-
-void checkAmbiguity()
-{
-    const std::vector<Building> allowed{{1, 101}, {10, 110}, {2, 102}};
-    const auto duplicate = selectPages({"BTN_MSS_PAGE6", "BTN_MSS_6_2", "BTN_MSS_PAGE6",
-                                        "BTN_MSS_PAGE7", "BTN_MSS_7_2"}, allowed);
-    assert(duplicate.size() == 1 && duplicate[0].number == 7);
-
-    const auto aliases = selectPages({"BTN_MSS_PAGE6", "BTN_MSS_6_A", "BTN_MSS_6_000a",
-                                      "BTN_MSS_6_1", "BTN_MSS_6_1", "BTN_MSS_6_2",
-                                      "BTN_MSS_PAGE7", "BTN_MSS_7_000A"}, allowed);
-    assert(aliases.size() == 2);
-    assert(aliases[0].entries.size() == 1 && aliases[0].entries[0].id == 102);
-    assert(aliases[1].entries.size() == 1 && aliases[1].entries[0].id == 110);
-
-    // A third occurrence must not make a conflicted type index usable again.
-    const auto conflict = selectPages({"BTN_MSS_PAGE6", "BTN_MSS_6_1", "BTN_MSS_6_2",
-                                       "BTN_MSS_PAGE7", "BTN_MSS_7_1"},
-                                      {{1, 101}, {1, 201}, {1, 101}, {2, 102}});
-    assert(conflict.size() == 1 && conflict[0].number == 6);
-    assert(conflict[0].entries.size() == 1 && conflict[0].entries[0].id == 102);
-}
-
-void checkSelection()
-{
-    hooks::extraBuildingPages::Selection selection;
-    assert(!selection.close(1));
-    selection.choose(1, 11);
-    selection.choose(11, 12);
-    assert(selection.close(12) == 1);
-    assert(!selection.close(12));
-
-    selection.choose(0, 11);
-    assert(selection.close(11) == 0);
-    selection.choose(1, 11);
-    assert(!selection.close(2));
-    selection.choose(1, 11);
-    selection.observe(2);
-    selection.choose(2, 12);
-    assert(selection.close(12) == 2);
+    using namespace hooks::extraBuildingPages;
+    for (int page = 6; page <= 9; ++page) {
+        const int id = 0x201 + (page - 6) * 2;
+        const int branch = page - 6;
+        const UpgradeSlot first{page, id, branch, 2};
+        const UpgradeSlot next{page, id + 1, branch, 3};
+        // Insert a middle stage and move the old endpoint from level 3 to level 4.
+        const UpgradeSlot last{page, id + 2, branch, 4};
+        assert(pageBuildingConflict(last, first) == false);
+        assert(pageBuildingConflict(next, last) == false);
+        assert(pageBuildingConflict(last, next) == false);
+        assert(pageBuildingConflict(first, next) == false);
+        assert(pageBuildingConflict(next, first) == false);
+        assert(pageBuildingConflict(first, first) == false);
+        assert(pageBuildingConflict(first, {page, id + 2, branch, 2}) == true);
+        assert(pageBuildingConflict(first, {page, id + 2, branch + 1, 2}) == false);
+        assert(!pageBuildingConflict(first, {page == 9 ? 6 : page + 1, id + 2, branch, 2}).has_value());
+        assert(!pageBuildingConflict(first, {0, id + 2, branch, 2}).has_value());
+    }
+    // Existing and unrecognised categories keep all native semantics, including
+    // the one-building-per-category rule for guilds, magic and healing.
+    for (int page : {0, 1, 2, 3, 4, 5, 10}) {
+        assert(!pageBuildingConflict({page, 1, 1, 2}, {page, 2, 1, 3}).has_value());
+        assert(!pageBuildingConflict({page, 1, 1, 2}, {page, 2, 1, 2}).has_value());
+    }
 }
 
 int main()
 {
-    checkSelection();
-    checkNames();
-    checkLordAccess();
-    checkAmbiguity();
+    using hooks::extraBuildingPages::treeName;
+    assert(treeName(0, 6) == "DLG_H_PAGE6");
+    assert(treeName(1, 7) == "DLG_U_PAGE7");
+    assert(treeName(2, 6) == "DLG_E_PAGE6");
+    assert(treeName(3, 7) == "DLG_M_PAGE7");
+    assert(treeName(5, 6) == "DLG_F_PAGE6");
+    assert(treeName(4, 6).empty() && treeName(5, 10).empty());
+    assert(treeName(-1, 6).empty() && treeName(6, 7).empty());
+    checkFourTrees();
+    checkPageConflicts();
     std::cout << "Extra building page tests passed\n";
     return 0;
 }

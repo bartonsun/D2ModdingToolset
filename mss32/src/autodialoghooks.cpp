@@ -22,6 +22,7 @@
 #include "autodialog.h"
 #include "autodialogfile.h"
 #include "dialogdescriptor.h"
+#include "extrabuildingpages.h"
 #include "mempool.h"
 #include "originalfunctions.h"
 #include "utils.h"
@@ -41,6 +42,10 @@ bool __fastcall autoDialogLoadAndParseScriptFileHooked(game::CAutoDialog* thispt
     bool result = getOriginalFunctions().autoDialogLoadAndParseScriptFile(thisptr, filePath);
     if (!result) {
         return false;
+    }
+
+    if (extraBuildingPages::originalName) {
+        extraBuildingPages::registerDialogs(thisptr);
     }
 
     const auto path{interfFolder() / "CustomLobby.dlg"};

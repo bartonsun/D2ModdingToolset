@@ -63,6 +63,7 @@
 #include "cureattackhooks.h"
 #include "boostdamagehooks.h"
 #include "buildingbranch.h"
+#include "extrabuildingpages.h"
 #include "buildstructinterf.h"
 #include "buildstructinterfhooks.h"
 #include "buildingtype.h"
@@ -310,6 +311,53 @@ static std::vector<PendingBattleEffect> g_pendingBattleEffects;
 //static PendingBattleEffect g_pendingEffect{};
 
 namespace hooks {
+
+// The client checks pairs of building IDs both when preparing the tree and
+// when validating construction. Its LEVEL/BRANCH rule is hardcoded to L_UNIT.
+// Keep the native comparison unless both buildings belong to one MSS page.
+using BuildingConflict = bool(__stdcall*)(const game::CMidgardID*, const game::CMidgardID*);
+static BuildingConflict originalBuildingConflict{};
+
+static bool __stdcall buildingConflictHooked(const game::CMidgardID* a, const game::CMidgardID* b)
+{
+    const bool native = originalBuildingConflict(a, b);
+    if (!native) {
+        return false;
+    }
+
+    const auto first = getBuilding(a);
+    const auto second = getBuilding(b);
+    const auto expected = game::TBuildingUnitUpgTypeApi::vftable();
+    if (!first || !second || !first->data || !second->data
+        || first->vftable != expected || second->vftable != expected) {
+        return native;
+    }
+
+    const auto slot = [](const game::TBuildingType* building) {
+        const auto upgrade = static_cast<const game::TBuildingUnitUpgType*>(building);
+        return extraBuildingPages::UpgradeSlot{extraBuildingPage(building->data->category.id),
+                                               building->id.value,
+                                               static_cast<int>(upgrade->branch.id),
+                                               upgrade->level};
+    };
+    return extraBuildingPages::pageBuildingConflict(slot(first), slot(second)).value_or(native);
+}
+
+static BuildingConflict verifiedBuildingConflict()
+{
+    // Only the Russobit executable was checked. File size alone is insufficient:
+    // verify the entire function (prologue through ret 8) before attaching.
+    if (gameVersion() != GameVersion::Russobit) {
+        return nullptr;
+    }
+    constexpr std::uintptr_t address = 0x5fb0a6;
+    const auto code = reinterpret_cast<const unsigned char*>(address);
+    std::uint32_t fnv1a = 2166136261u;
+    for (int i = 0; i < 254; ++i) {
+        fnv1a = (fnv1a ^ code[i]) * 16777619u;
+    }
+    return fnv1a == 0xd97fa49au ? reinterpret_cast<BuildingConflict>(address) : nullptr;
+}
 
 /** Hooks that used only in game. */
 static Hooks getGameHooks()
@@ -638,6 +686,24 @@ static Hooks getGameHooks()
         {CBatLogicApi::get().applyCBatAttackUntransformEffect, applyCBatAttackUntransformEffectHooked, (void**)&orig.applyCBatAttackUntransformEffect},
     };
     // clang-format on
+
+    // Only mods that define independent construction pages need a new dialog name.
+    const auto pageTable = globalsFolder() / "LBuild.dbf";
+    for (const auto& spec : extraBuildingPages::specs) {
+        if (!utils::dbValueExists(pageTable, "TEXT", spec.category)) {
+            continue;
+        }
+        hooks.emplace_back(HookInfo{CBuildingBranchApi::get().createDialogName,
+                                    extraBuildingPages::createName,
+                                    (void**)&extraBuildingPages::originalName});
+        if (const auto conflict = verifiedBuildingConflict()) {
+            hooks.emplace_back(HookInfo{(void*)conflict, (void*)buildingConflictHooked,
+                                        (void**)&originalBuildingConflict});
+        } else {
+            spdlog::warn("Unverified building comparator, leaving native page conflicts unchanged");
+        }
+        break;
+    }
 
     if (gameSettings().trainerCampLowerCost) {
         if (BankApi::get().copy) {
@@ -1344,6 +1410,12 @@ game::LBuildingCategoryTable* __fastcall buildingCategoryTableCtorHooked(
     addCustomBuildingCategory(dbfFilePath, BuildingBranchNumber::Archer, "L_ARCHER");
     addCustomBuildingCategory(dbfFilePath, BuildingBranchNumber::Other, "L_CUSTOM");
     addCustomBuildingCategory(dbfFilePath, BuildingBranchNumber::Special, "L_SPECIAL");
+    // Separate optional categories keep sibling checks independent of the five
+    // original trees. No extra native branches or network fields are created.
+    for (const auto& spec : extraBuildingPages::specs) {
+        addCustomBuildingCategory(dbfFilePath, static_cast<game::BuildingBranchNumber>(spec.number),
+                                  spec.category);
+    }
 
     auto& table = LBuildingCategoryTableApi::get();
     auto& categories = BuildingCategories::get();
@@ -1438,7 +1510,12 @@ game::CBuildingBranch* __fastcall buildingBranchCtorHooked(game::CBuildingBranch
     thisptr->vftable = CBuildingBranchApi::vftable();
 
     buildingBranch.initBranchMap(&thisptr->data->map);
-    thisptr->data->branchNumber = *branchNumber;
+    // Page keys stay inside the mod loader. The native renderer uses a five-entry
+    // name table, even when the caller supplies its own dialog.
+    const bool customPage = extraBuildingPages::pageSpec(static_cast<int>(*branchNumber)) != nullptr;
+    const auto pageCategory = customPage ? getCustomBuildingCategoryId(*branchNumber)
+                                         : static_cast<BuildingId>(emptyCategoryId);
+    thisptr->data->branchNumber = customPage ? BuildingBranchNumber::Fighter : *branchNumber;
 
     auto* dialogName = &thisptr->data->branchDialogName;
     StringApi::get().free(dialogName);
@@ -1472,7 +1549,19 @@ game::CBuildingBranch* __fastcall buildingBranchCtorHooked(game::CBuildingBranch
 
     for (const auto& id : buildList->data) {
         auto buildingType = (const TBuildingType*)globalApi.findById(buildings, &id);
-        addBuilding(&thisptr->data->map, buildingType, *branchNumber, phaseGame);
+        if (customPage) {
+            // Do not admit native sideshow units or ungranted buildings into a new tree.
+            if (buildingType && buildingType->data && buildingType->data->category.id == pageCategory
+                && pageCategory != static_cast<BuildingId>(emptyCategoryId)
+                && buildingType->vftable == TBuildingUnitUpgTypeApi::vftable()) {
+                // The generic AddBuilding assigns parent 0. Use the game's upgrade
+                // builder to retain REQUIRED links, scenario limits and the native tree.
+                buildingBranch.addUnitBuilding(phaseGame, &thisptr->data->map,
+                    static_cast<const TBuildingUnitUpgType*>(buildingType));
+            }
+        } else {
+            addBuilding(&thisptr->data->map, buildingType, *branchNumber, phaseGame);
+        }
     }
 
     spdlog::debug("Ctor finished");

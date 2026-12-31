@@ -19,6 +19,7 @@
 
 #include "custombuildingcategories.h"
 #include "dbfaccess.h"
+#include "extrabuildingpages.h"
 #include <spdlog/spdlog.h>
 
 namespace hooks {
@@ -37,12 +38,28 @@ bool addCustomBuildingCategory(const std::filesystem::path& dbfFilePath,
     using namespace game;
 
     if (!utils::dbValueExists(dbfFilePath, "TEXT", text)) {
+        if (extraBuildingPages::pageSpec(static_cast<int>(branchNumber))) {
+            customBuildingCategories.erase(branchNumber);
+        }
         return false;
     }
 
     customBuildingCategories[branchNumber] = {nullptr, nullptr, (BuildingId)emptyCategoryId, text};
     spdlog::debug("Found custom building category {:s}", text);
     return true;
+}
+
+int extraBuildingPage(game::BuildingId id)
+{
+    if (id == static_cast<game::BuildingId>(game::emptyCategoryId)) {
+        return 0;
+    }
+    for (const auto& spec : extraBuildingPages::specs) {
+        if (id == getCustomBuildingCategoryId(static_cast<game::BuildingBranchNumber>(spec.number))) {
+            return spec.number;
+        }
+    }
+    return 0;
 }
 
 bool isCustomBuildingCategory(const game::LBuildingCategory* category)

@@ -38,6 +38,8 @@ struct CustomBuildingCategory : game::LBuildingCategory
 
 using CustomBuildingCategories = std::map<game::BuildingBranchNumber, CustomBuildingCategory>;
 
+int extraBuildingPage(game::BuildingId id);
+
 CustomBuildingCategories& getCustomBuildingCategories();
 bool addCustomBuildingCategory(const std::filesystem::path& dbfFilePath,
                                game::BuildingBranchNumber branchNumber,
